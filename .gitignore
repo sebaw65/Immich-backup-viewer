@@ -2,5 +2,5 @@ third_party/
 web/dist/
 build/
 .immich/
-ImmichViewer-data/
+BackupViewer-data/
 *.exe

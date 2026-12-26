@@ -1,7 +1,7 @@
 # Runs the real exe beside a small backup on Windows: window, API, clean exit, backup unchanged.
 $ErrorActionPreference = 'Stop'
 $out = Join-Path $PWD 'smoke'; New-Item -ItemType Directory -Force $out | Out-Null
-$exe = Join-Path $PWD 'ImmichViewer.exe'
+$exe = Join-Path $PWD 'BackupViewer.exe'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 function Check($ok, $what) { if (-not $ok) { throw "FAILED: $what" }; Write-Host "ok: $what" }
 
@@ -41,13 +41,13 @@ function Screenshot($name) {
   $g = [System.Drawing.Graphics]::FromImage($shot); $g.CopyFromScreen(0, 0, 0, 0, $shot.Size)
   $shot.Save((Join-Path $out "$name.png")); $g.Dispose(); $shot.Dispose()
 }
-function Browsers { @(Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*ImmichViewer-data*' }) }
+function Browsers { @(Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*BackupViewer-data*' }) }
 
 try {
   foreach ($round in 1, 2) { # import, then start from the index
-    $p = Start-Process X:\ImmichViewer.exe -PassThru
+    $p = Start-Process X:\BackupViewer.exe -PassThru
     $run = $null
-    for ($i = 0; $i -lt 60 -and -not $run; $i++) { Start-Sleep 1; if (Test-Path X:\ImmichViewer-data\running.json) { $run = Get-Content X:\ImmichViewer-data\running.json -Raw | ConvertFrom-Json } }
+    for ($i = 0; $i -lt 60 -and -not $run; $i++) { Start-Sleep 1; if (Test-Path X:\BackupViewer-data\running.json) { $run = Get-Content X:\BackupViewer-data\running.json -Raw | ConvertFrom-Json } }
     Check $run "round ${round}: server started"
     $h = @{ 'X-Viewer-Key' = $run.Key }
     for ($i = 0; $i -lt 30; $i++) { $st = Invoke-RestMethod "$($run.URL)/_viewer/status" -Headers $h; if ($st.state -ne 'loading') { break }; Start-Sleep 1 }
@@ -63,7 +63,7 @@ try {
     $b = Browsers
     Check ($b.Count -gt 0) "round ${round}: browser window started"
     Write-Host ($b | ForEach-Object { $_.CommandLine } | Select-Object -First 1)
-    $second = Start-Process X:\ImmichViewer.exe -PassThru
+    $second = Start-Process X:\BackupViewer.exe -PassThru
     Check ($second.WaitForExit(10000)) "round ${round}: second copy hands over"
     Start-Sleep 5
     # close the windows the way a person does
@@ -73,13 +73,13 @@ try {
     $left = Browsers
     Write-Host "browser processes left: $($left.Count)"
     Check ($left.Count -eq 0) "round ${round}: nothing keeps the drive busy"
-    Check (-not (Test-Path X:\ImmichViewer-data\running.json)) "round ${round}: cleaned up"
+    Check (-not (Test-Path X:\BackupViewer-data\running.json)) "round ${round}: cleaned up"
   }
   Check ((& $hash) -eq $before) 'backup unchanged'
 } finally {
   Screenshot 'end'
-  Copy-Item X:\ImmichViewer-data\log.txt $out -ErrorAction SilentlyContinue
-  Get-Content X:\ImmichViewer-data\log.txt -ErrorAction SilentlyContinue
-  Get-Process ImmichViewer -ErrorAction SilentlyContinue | Stop-Process -Force
+  Copy-Item X:\BackupViewer-data\log.txt $out -ErrorAction SilentlyContinue
+  Get-Content X:\BackupViewer-data\log.txt -ErrorAction SilentlyContinue
+  Get-Process BackupViewer -ErrorAction SilentlyContinue | Stop-Process -Force
   subst.exe X: /D
 }

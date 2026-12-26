@@ -1,15 +1,20 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -187,6 +192,72 @@ func TestDownloads(t *testing.T) {
 	}
 	if w := get("POST", "/api/search/metadata", `{"ocr":"abc"}`); !strings.Contains(w.Body.String(), `"count":0`) {
 		t.Error(w.Body)
+	}
+}
+
+func TestLockedAndMisplacedFiles(t *testing.T) {
+	day := time.Date(2020, 5, 1, 12, 0, 0, 0, time.UTC).UnixMilli()
+	locked := &Asset{ID: "locked", Owner: uid, Type: "IMAGE", Name: "l.jpg", Visibility: "locked", Stack: "st"}
+	open := &Asset{ID: "open", Owner: uid, Type: "IMAGE", Name: "o.jpg", Visibility: "timeline", Stack: "st", Local: day}
+	moved := &Asset{ID: "moved", Owner: uid, Type: "IMAGE", Name: "IMG_1.jpg", Path: "/data/library/admin/2024/IMG_1.jpg", Visibility: "timeline", Exif: Exif{Size: 99}}
+	cut := &Asset{ID: "cut", Owner: uid, Type: "IMAGE", Name: "c.jpg", Path: "/data/upload/u/c.jpg", Visibility: "timeline", Exif: Exif{Size: 99}}
+	v, dir := testView(t, locked, open, moved, cut)
+	write(t, filepath.Join(dir, "2024", "IMG_1.jpg"), "another photo")
+	write(t, filepath.Join(dir, "upload", "u", "c.jpg"), "cut short")
+	get := func(url string) string {
+		w := httptest.NewRecorder()
+		v.api(w, httptest.NewRequest("GET", url, nil))
+		return w.Body.String()
+	}
+	if v.source(moved) != "" || v.source(cut) == "" {
+		t.Error("wrong original", v.source(moved), v.source(cut))
+	}
+	if b := get("/api/stacks/st"); strings.Contains(b, "l.jpg") || !strings.Contains(b, "o.jpg") {
+		t.Error("stack:", b)
+	}
+	v.unlock()
+	if b := get("/api/stacks/st"); !strings.Contains(b, "l.jpg") {
+		t.Error("unlocked stack:", b)
+	}
+	v.unlockedUntil.Store(time.Now().Add(-time.Second).UnixMilli())
+	if v.asset(nil, "locked") != nil || v.isUnlocked() {
+		t.Error("still unlocked")
+	}
+	var ms, again []struct{ ID string }
+	json.Unmarshal([]byte(get("/api/memories?for=2026-05-01")), &ms)
+	if len(ms) != 1 {
+		t.Fatal(ms)
+	}
+	if json.Unmarshal([]byte(get("/api/memories?id="+ms[0].ID)), &again); len(again) != 1 || again[0] != ms[0] {
+		t.Error("memory after a reload:", again)
+	}
+	if json.Unmarshal([]byte(get("/api/memories?id=other")), &again); len(again) != 0 {
+		t.Error(again)
+	}
+}
+
+func TestDamagedFileInArchive(t *testing.T) {
+	bad := &Asset{ID: "bad", Owner: uid, Type: "IMAGE", Name: "bad.jpg", Path: "/data/upload/u/bad.jpg", Visibility: "timeline"}
+	good := &Asset{ID: "good", Owner: uid, Type: "IMAGE", Name: "good.jpg", Path: "/data/upload/u/good.jpg", Visibility: "timeline"}
+	v, dir := testView(t, bad, good)
+	write(t, filepath.Join(dir, "upload", "u", "bad.jpg"), "x")
+	write(t, filepath.Join(dir, "upload", "u", "good.jpg"), "good")
+	openFile = func(p string) (io.ReadCloser, error) {
+		if strings.HasSuffix(p, "bad.jpg") {
+			return io.NopCloser(io.MultiReader(strings.NewReader("half"), iotest.ErrReader(errors.New("bad sector")))), nil
+		}
+		return os.Open(p)
+	}
+	defer func() { openFile = func(p string) (io.ReadCloser, error) { return os.Open(p) } }()
+	w := httptest.NewRecorder()
+	v.archive(w, httptest.NewRequest("POST", "/", nil), []string{"bad", "good"}, "", false)
+	z, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	if err != nil || len(z.File) != 3 || z.File[1].Name != "good.jpg" {
+		t.Fatal(err, z)
+	}
+	f, _ := z.File[2].Open()
+	if b, _ := io.ReadAll(f); !strings.Contains(string(b), "bad.jpg") {
+		t.Error(string(b))
 	}
 }
 

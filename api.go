@@ -185,7 +185,7 @@ func (s *View) hasPerson(a *Asset, id string) bool {
 // asset applies the one access rule that matters in a single-user viewer: the locked folder needs its PIN.
 func (s *View) asset(_ *http.Request, id string) *Asset {
 	a := s.lib().byID[id]
-	if a == nil || a.Visibility == "locked" && !(s.unlocked.Load() && a.Owner == s.user().ID) {
+	if a == nil || a.Visibility == "locked" && !(a.Owner == s.user().ID && s.useLocked()) {
 		return nil
 	}
 	return a
@@ -310,7 +310,7 @@ func (s *View) timeline(q query) []*Asset {
 		}
 	}
 	vis, person, trashed, fav := q.str("visibility"), q.str("personId"), q.is("isTrashed"), q.is("isFavorite")
-	unlocked := s.unlocked.Load()
+	unlocked := vis == "locked" && s.useLocked()
 	var out []*Asset
 	for _, a := range l.Assets {
 		if a.Deleted != trashed || a.Visibility == "locked" && (vis != "locked" || !unlocked || !s.mine(a)) {
@@ -694,9 +694,46 @@ func (s *View) visible() []*Asset {
 	return s.timeline(query{map[string][]string{"visibility": {"timeline"}}})
 }
 
+// onThisDay builds the memory of one day in one past year.
+func (s *View) onThisDay(id string, day time.Time, as []*Asset) M {
+	at := iso(day.UnixMilli())
+	return M{"id": id, "ownerId": s.user().ID, "type": "on_this_day", "data": M{"year": day.Year()}, "isSaved": false,
+		"createdAt": at, "updatedAt": at, "memoryAt": at, "assets": s.assetDtos(as[:min(len(as), 100)])}
+}
+
+func (s *View) onThisDayID(day time.Time) string {
+	h := fnv.New64a()
+	fmt.Fprint(h, s.user().ID, day.Format("0102"), day.Year())
+	return fmt.Sprintf("00000000-0000-4000-8000-%012x", h.Sum64()&0xffffffffffff)
+}
+
+func dayOf(a *Asset) time.Time { return time.UnixMilli(a.Local).UTC().Truncate(24 * time.Hour) }
+
 func (s *View) memories(q query) []M {
 	l, me := s.lib(), s.user()
 	out := []M{}
+	id := q.str("id")
+	if strings.HasPrefix(id, "00000000-0000-4000-8000-") {
+		// one that was worked out below, asked for again after the page was reloaded
+		var day time.Time
+		var as []*Asset
+		checked := map[time.Time]bool{}
+		for _, a := range s.visible() {
+			d := dayOf(a)
+			if !checked[d] {
+				if checked[d] = true; s.onThisDayID(d) == id {
+					day = d
+				}
+			}
+			if !day.IsZero() && d.Equal(day) {
+				as = append(as, a)
+			}
+		}
+		if len(as) > 0 {
+			out = append(out, s.onThisDay(id, day, as))
+		}
+		return out
+	}
 	if day := q.str("for"); day != "" {
 		// "On this day" is worked out from the photos, so it also works long after the backup was made.
 		t, err := time.Parse("2006-01-02", day[:min(10, len(day))])
@@ -716,17 +753,12 @@ func (s *View) memories(q query) []M {
 		sort.Sort(sort.Reverse(sort.IntSlice(keys)))
 		for _, y := range keys {
 			as := years[y]
-			h := fnv.New64a()
-			fmt.Fprint(h, me.ID, t.Format("0102"), y)
-			at := time.Date(y, t.Month(), t.Day(), 0, 0, 0, 0, time.UTC).UnixMilli()
-			out = append(out, M{"id": fmt.Sprintf("00000000-0000-4000-8000-%012x", h.Sum64()&0xffffffffffff), "ownerId": me.ID, "type": "on_this_day",
-				"data": M{"year": y}, "isSaved": false, "createdAt": iso(at), "updatedAt": iso(at), "memoryAt": iso(at),
-				"assets": s.assetDtos(as[:min(len(as), 100)])})
+			out = append(out, s.onThisDay(s.onThisDayID(dayOf(as[0])), dayOf(as[0]), as))
 		}
 		return out
 	}
 	for _, m := range l.Memories {
-		if m.Owner != me.ID || q.has("isSaved") && m.Saved != q.is("isSaved") || q.str("type") != "" && m.Type != q.str("type") {
+		if m.Owner != me.ID || id != "" && m.ID != id || q.has("isSaved") && m.Saved != q.is("isSaved") || q.str("type") != "" && m.Type != q.str("type") {
 			continue
 		}
 		var as []*Asset
@@ -829,7 +861,7 @@ func (s *View) api(w http.ResponseWriter, r *http.Request) {
 		}
 		send(w, out)
 	case "auth/status":
-		send(w, M{"isElevated": s.unlocked.Load(), "password": true, "pinCode": me.PinCode != ""})
+		send(w, M{"isElevated": s.isUnlocked(), "password": true, "pinCode": me.PinCode != ""})
 	case "partners":
 		out := []M{}
 		for _, p := range l.Partners {
@@ -1129,13 +1161,19 @@ func (s *View) apiItem(w http.ResponseWriter, r *http.Request, seg []string, q q
 			// the main photo goes first
 			as := []*Asset{}
 			for _, a := range m {
+				if a = s.asset(r, a.ID); a == nil {
+					continue
+				}
 				if a.ID == l.Stacks[id] {
 					as = append([]*Asset{a}, as...)
 				} else {
 					as = append(as, a)
 				}
 			}
-			send(w, M{"id": id, "primaryAssetId": l.Stacks[id], "assets": s.assetDtos(as)})
+			if len(as) == 0 {
+				break
+			}
+			send(w, M{"id": id, "primaryAssetId": as[0].ID, "assets": s.assetDtos(as)})
 			return
 		}
 	case "users":
@@ -1248,10 +1286,10 @@ func (s *View) apiPost(w http.ResponseWriter, r *http.Request, path string) {
 			fail(w, 400, "Wrong PIN code")
 			return
 		}
-		s.unlocked.Store(true)
+		s.unlock()
 		w.WriteHeader(204)
 	case "auth/session/lock":
-		s.unlocked.Store(false)
+		s.lock()
 		w.WriteHeader(204)
 	default:
 		readOnly(w)

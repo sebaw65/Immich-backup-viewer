@@ -1,0 +1,13 @@
+{
+  "RT_GROUP_ICON": { "APP": { "0000": "../web/brand/icon.ico" } },
+  "RT_MANIFEST": { "#1": { "0409": { "execution-level": "as invoker", "dpi-awareness": "per monitor v2", "use-common-controls-v6": true, "long-path-aware": true } } },
+  "RT_VERSION": { "#1": { "0000": {
+    "fixed": { "file_version": "0.0.0.0", "product_version": "0.0.0.0" },
+    "info": { "0409": {
+      "FileDescription": "Backup Viewer for Immich",
+      "ProductName": "Backup Viewer for Immich",
+      "LegalCopyright": "Copyright (c) 2026 Sebastian Wierzbicki, AGPL-3.0",
+      "OriginalFilename": "BackupViewer.exe"
+    } }
+  } } }
+}

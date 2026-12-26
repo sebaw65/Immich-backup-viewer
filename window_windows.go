@@ -10,7 +10,7 @@ import (
 
 func showError(msg string) {
 	t, _ := syscall.UTF16PtrFromString(msg)
-	c, _ := syscall.UTF16PtrFromString("Immich Backup Viewer")
+	c, _ := syscall.UTF16PtrFromString("Backup Viewer for Immich")
 	syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(c)), 0x10)
 }
 

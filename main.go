@@ -1,4 +1,4 @@
-// Immich Backup Viewer shows an Immich backup (photo folders + database dump) in Immich's own
+// Backup Viewer for Immich shows an Immich backup (photo folders + database dump) in Immich's own
 // interface, without a server. Photos and the dump are only ever opened for reading.
 package main
 
@@ -26,12 +26,15 @@ import (
 )
 
 const (
-	dataDirName   = "ImmichViewer-data"
+	dataDirName   = "BackupViewer-data"
 	preferredPort = 38217 // a fixed port keeps the interface settings that the browser stores per address
 )
 
 //go:embed all:web/dist
 var webFS embed.FS
+
+//go:embed LICENSE
+var licenseText string
 
 //go:embed start.html
 var startPage string
@@ -48,7 +51,7 @@ type Server struct {
 	exeDir, dataDir, token string
 	web                    fs.FS
 	view                   atomic.Pointer[View]
-	unlocked               atomic.Bool
+	unlockedUntil          atomic.Int64 // when the locked folder asks for its PIN again
 	genSlots               chan struct{}
 	genKeys                keyLock
 
@@ -77,6 +80,22 @@ type View struct {
 
 func (v *View) lib() *Library { return v.library }
 func (v *View) user() *User   { return v.current }
+
+// unlock opens the locked folder. As in Immich it closes again after 15 minutes without use.
+func (s *Server) unlock()          { s.unlockedUntil.Store(time.Now().Add(15 * time.Minute).UnixMilli()) }
+func (s *Server) lock()            { s.unlockedUntil.Store(0) }
+func (s *Server) isUnlocked() bool { return time.Now().UnixMilli() < s.unlockedUntil.Load() }
+
+// useLocked is isUnlocked for requests that really show the locked folder, which keep it open.
+func (s *Server) useLocked() bool {
+	until := s.unlockedUntil.Load()
+	now := time.Now()
+	if now.UnixMilli() >= until {
+		return false
+	}
+	s.unlockedUntil.CompareAndSwap(until, now.Add(15*time.Minute).UnixMilli()) // unless it was locked meanwhile
+	return true
+}
 
 func logf(f string, a ...any) { log.Printf(f, a...) }
 
@@ -179,7 +198,7 @@ func (s *Server) load() {
 	if u == nil && len(l.Users) == 1 {
 		u = l.Users[0]
 	}
-	s.unlocked.Store(false)
+	s.lock()
 	s.view.Store(&View{s, l, u, paths})
 	if u == nil {
 		s.set("users", "")
@@ -222,6 +241,11 @@ func (s *Server) viewer(w http.ResponseWriter, r *http.Request, action string) {
 		w.Header().Set("Content-Type", "text/javascript")
 		w.Header().Set("Cache-Control", "no-store")
 		io.WriteString(w, aliveJS)
+	case action == "icon.svg":
+		r.URL.Path = "/icon.svg"
+		s.static(w, r)
+	case action == "licenses":
+		s.licenses(w)
 	case action == "users":
 		s.page(w)
 	case action == "open" && r.Method == http.MethodPost:
@@ -237,7 +261,7 @@ func (s *Server) viewer(w http.ResponseWriter, r *http.Request, action string) {
 			fail(w, 409, "Nie ma takiego użytkownika")
 			return
 		}
-		s.unlocked.Store(false)
+		s.lock()
 		s.view.Store(&View{s, v.library, v.library.userByID[d.ID], v.paths})
 		s.cfg.User = d.ID
 		s.state, s.message = "ready", ""
@@ -337,6 +361,45 @@ func (s *Server) page(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	io.WriteString(w, startPage)
+}
+
+const repoURL = "https://github.com/sebaw65/Immich-backup-viewer"
+
+// sourceURL points to the exact code this program was built from.
+func sourceURL() string {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		for _, x := range bi.Settings {
+			if x.Key == "vcs.revision" {
+				return repoURL + "/tree/" + x.Value
+			}
+		}
+	}
+	return repoURL
+}
+
+func (s *Server) licenses(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	fmt.Fprintf(w, `Backup Viewer for Immich %s
+Copyright (c) 2026 Sebastian Wierzbicki
+
+Program jest wolnym oprogramowaniem na licencji GNU AGPL w wersji 3. Możesz go za darmo używać,
+kopiować, zmieniać i rozpowszechniać, prywatnie i komercyjnie, na warunkach tej licencji.
+Program nie ma ŻADNEJ GWARANCJI.
+
+Kod źródłowy tej wersji: %s
+
+Interfejs to zmieniona wersja interfejsu Immicha 4.0.1 (https://github.com/immich-app/immich, AGPL-3.0),
+przerobiona w 2026 roku na tylko do odczytu. Zmiany są w pliku web/patch.mjs.
+Projekt nie jest powiązany z zespołem Immicha ani z FUTO.
+
+Niżej: pełny tekst licencji, potem licencje użytych bibliotek.
+
+%s
+`, version, sourceURL(), licenseText)
+	if b, err := fs.ReadFile(s.web, "licenses.txt"); err == nil {
+		w.Write(b)
+	}
 }
 
 // One shared connection for all windows: browsers allow only six per address.
@@ -536,7 +599,7 @@ func run() error {
 		log.SetOutput(f)
 		defer f.Close()
 	}
-	logf("Immich Backup Viewer %s, folder %s", version, exeDir)
+	logf("Backup Viewer for Immich %s, folder %s", version, exeDir)
 	if s.web, err = fs.Sub(webFS, "web/dist"); err != nil {
 		return err
 	}

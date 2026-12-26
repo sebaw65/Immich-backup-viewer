@@ -25,10 +25,17 @@ jobs:
       - run: npm install -g pnpm@12
       - run: ./web/build.sh
       - run: go vet . && GOOS=windows go vet . && go test -race .
-      - run: go build -tags nodynamic -trimpath -ldflags "-s -w -H windowsgui -X main.version=$GITHUB_REF_NAME" -o ImmichViewer.exe .
+      - run: go build -tags nodynamic -trimpath -ldflags "-s -w -H windowsgui -X main.version=$GITHUB_REF_NAME" -o BackupViewer.exe .
         env: { GOOS: windows, GOARCH: amd64 }
       - uses: actions/upload-artifact@v4
-        with: { name: ImmichViewer, path: ImmichViewer.exe }
+        with: { name: BackupViewer, path: BackupViewer.exe }
+      - name: Pack the source of this build, with the changed Immich interface
+        run: |
+          git ls-files -z > /tmp/files
+          tar czf BackupViewer-source.tar.gz --exclude=node_modules --exclude=.svelte-kit --exclude=.immich/web/build \
+            --null -T /tmp/files --no-null .immich/{LICENSE,.pnpmfile.cjs,package.json,pnpm-lock.yaml,pnpm-workspace.yaml,web,packages,i18n}
+      - uses: actions/upload-artifact@v4
+        with: { name: BackupViewer-source, path: BackupViewer-source.tar.gz }
 
   windows:
     needs: build
@@ -36,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: ImmichViewer }
+        with: { name: BackupViewer }
       - name: Start the program beside a small backup and close it again
         shell: pwsh
         run: ./.github/smoke.ps1
@@ -52,6 +59,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
-        with: { name: ImmichViewer }
-      - run: gh release create "$GITHUB_REF_NAME" ImmichViewer.exe --generate-notes -R "$GITHUB_REPOSITORY"
+        with: { name: BackupViewer }
+      - uses: actions/download-artifact@v4
+        with: { name: BackupViewer-source }
+      - run: gh release create "$GITHUB_REF_NAME" BackupViewer.exe BackupViewer-source.tar.gz --generate-notes -R "$GITHUB_REPOSITORY"
         env: { GH_TOKEN: '${{ github.token }}' }
