@@ -20,8 +20,8 @@ jobs:
         run: |
           cp -r . /tmp/check && cd /tmp/check
           mkdir -p web/dist && touch web/dist/index.html
-          go mod tidy && go mod vendor && cat go.sum
-          diff -r vendor "$GITHUB_WORKSPACE/vendor"
+          go mod tidy && go mod vendor
+          diff go.sum "$GITHUB_WORKSPACE/go.sum" && diff -r vendor "$GITHUB_WORKSPACE/vendor"
       - run: npm install -g pnpm@12
       - run: ./web/build.sh
       - run: go vet . && GOOS=windows go vet . && go test -race .
