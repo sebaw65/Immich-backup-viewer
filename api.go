@@ -128,8 +128,8 @@ func (s *View) assetDto(a *Asset) M {
 		}
 	}
 	var stack any
-	if m := l.stacked[a.Stack]; a.Stack != "" && len(m) > 1 {
-		stack = M{"id": a.Stack, "primaryAssetId": l.Stacks[a.Stack], "assetCount": len(m)}
+	if n := l.stackSize(a); n > 1 {
+		stack = M{"id": a.Stack, "primaryAssetId": l.Stacks[a.Stack], "assetCount": n}
 	}
 	return M{
 		"id": a.ID, "ownerId": a.Owner, "owner": userDto(l.userByID[a.Owner]), "libraryId": null(a.Library), "type": a.Type,
@@ -207,12 +207,19 @@ func (s *View) albumDto(a *Album) M {
 	l := s.lib()
 	var count int
 	var first, last int64
+	thumb, newest := "", (*Asset)(nil)
 	for _, id := range a.Assets {
 		x := l.byID[id]
 		if x == nil || x.Deleted || x.Visibility == "locked" || x.Visibility == "hidden" {
 			continue
 		}
 		count++
+		if id == a.Thumb {
+			thumb = id
+		}
+		if newest == nil || x.FileCreated > newest.FileCreated {
+			newest = x
+		}
 		if first == 0 || x.Local < first {
 			first = x.Local
 		}
@@ -224,15 +231,8 @@ func (s *View) albumDto(a *Album) M {
 	for _, u := range a.Users {
 		users = append(users, M{"user": userDto(l.userByID[u.User]), "role": u.Role})
 	}
-	thumb := a.Thumb
-	if l.byID[thumb] == nil {
-		thumb = ""
-		for _, id := range a.Assets {
-			if x := l.byID[id]; x != nil && !x.Deleted && x.Visibility != "locked" {
-				thumb = id
-				break
-			}
-		}
+	if thumb == "" && newest != nil { // the chosen cover is gone, so take the newest photo like Immich does
+		thumb = newest.ID
 	}
 	m := M{"id": a.ID, "albumName": a.Name, "description": a.Description, "albumThumbnailAssetId": null(thumb), "createdAt": iso(a.Created),
 		"updatedAt": iso(a.Updated), "albumUsers": users, "shared": len(users) > 1, "hasSharedLink": false, "assetCount": count,
@@ -250,6 +250,19 @@ func (s *View) canSee(a *Album) bool {
 		}
 	}
 	return false
+}
+
+// inMyAlbums returns the photos in all albums that the user can see.
+func (s *View) inMyAlbums() map[string]bool {
+	out := map[string]bool{}
+	for _, a := range s.lib().Albums {
+		if s.canSee(a) {
+			for _, id := range a.Assets {
+				out[id] = true
+			}
+		}
+	}
+	return out
 }
 
 type query struct{ v map[string][]string }
@@ -293,11 +306,15 @@ func (s *View) timeline(q query) []*Asset {
 			}
 		}
 	}
-	owners := map[string]bool{s.user().ID: true}
+	owners, person := map[string]bool{s.user().ID: true}, q.str("personId")
+	var shared map[string]bool
+	if person != "" { // a person can also be in photos of all partners and in shared albums
+		shared = s.inMyAlbums()
+	}
 	if u := q.str("userId"); u != "" {
 		owners = map[string]bool{u: true}
 	} else if q.is("withPartners") {
-		for p := range s.partners(true) {
+		for p := range s.partners(person == "") {
 			owners[p] = true
 		}
 	}
@@ -309,7 +326,7 @@ func (s *View) timeline(q query) []*Asset {
 			bb[i], _ = strconv.ParseFloat(box[i], 64)
 		}
 	}
-	vis, person, trashed, fav := q.str("visibility"), q.str("personId"), q.is("isTrashed"), q.is("isFavorite")
+	vis, trashed, fav := q.str("visibility"), q.is("isTrashed"), q.is("isFavorite")
 	unlocked := vis == "locked" && s.useLocked()
 	var out []*Asset
 	for _, a := range l.Assets {
@@ -323,7 +340,7 @@ func (s *View) timeline(q query) []*Asset {
 			if !inAlbum[a.ID] {
 				continue
 			}
-		} else if !owners[a.Owner] {
+		} else if !owners[a.Owner] && !shared[a.ID] {
 			continue
 		}
 		if q.has("isFavorite") && (a.Favorite && s.mine(a)) != fav || person != "" && !s.hasPerson(a, person) {
@@ -369,6 +386,9 @@ func bucketTime(a *Asset, q query) int64 {
 	return a.Local
 }
 
+// mod is the remainder that is never negative.
+func mod(n, m int64) int64 { return (n%m + m) % m }
+
 func month(ms int64) string { return time.UnixMilli(ms).UTC().Format("2006-01") + "-01" }
 
 func (s *View) buckets(w http.ResponseWriter, q query) {
@@ -409,7 +429,7 @@ func (s *View) bucket(w http.ResponseWriter, q query) {
 		if q.str("order") == "asc" {
 			a, b = b, a
 		}
-		x, y := a.Local/day, b.Local/day
+		x, y := (a.Local-mod(a.Local, day))/day, (b.Local-mod(b.Local, day))/day // whole days, also before 1970
 		if byCreated {
 			x, y = a.Created, b.Created
 		}
@@ -451,8 +471,8 @@ func (s *View) bucket(w http.ResponseWriter, q query) {
 			add("longitude", ptr(a.Exif.Lon))
 		}
 		if q.is("withStacked") {
-			if m := l.stacked[a.Stack]; a.Stack != "" && len(m) > 0 {
-				add("stack", []string{a.Stack, strconv.Itoa(len(m))})
+			if n := l.stackSize(a); n > 0 {
+				add("stack", []string{a.Stack, strconv.Itoa(n)})
 			} else {
 				add("stack", nil)
 			}
@@ -468,10 +488,11 @@ func (s *View) bucket(w http.ResponseWriter, q query) {
 
 func (s *View) people(w http.ResponseWriter, q query) {
 	l, me := s.lib(), s.user()
-	count := map[string]int{}
+	// the same photos as on the page of the person, so that nobody there turns out to be empty
+	count, partners, shared := map[string]int{}, s.partners(false), s.inMyAlbums()
 	for i := range l.Faces {
 		f := &l.Faces[i]
-		if a := l.byID[f.Asset]; a != nil && s.mine(a) && !a.Deleted && a.Visibility != "locked" && f.Person != "" {
+		if a := l.byID[f.Asset]; a != nil && f.Person != "" && !a.Deleted && a.Visibility == "timeline" && (s.mine(a) || partners[a.Owner] || shared[a.ID]) {
 			count[f.Person]++
 		}
 	}
@@ -694,6 +715,23 @@ func (s *View) visible() []*Asset {
 	return s.timeline(query{map[string][]string{"visibility": {"timeline"}}})
 }
 
+// memorable leaves out photos of people that the user has hidden. Immich never shows those in memories.
+func (s *View) memorable(as []*Asset) []*Asset {
+	l := s.lib()
+	var out []*Asset
+next:
+	for _, a := range as {
+		for _, f := range a.Faces {
+			if p := l.person[a.Owner+"/"+l.Faces[f].Person]; p != nil && p.Hidden {
+				continue next
+			}
+		}
+		out = append(out, a)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].FileCreated < out[j].FileCreated })
+	return out
+}
+
 // onThisDay builds the memory of one day in one past year.
 func (s *View) onThisDay(id string, day time.Time, as []*Asset) M {
 	at := iso(day.UnixMilli())
@@ -718,7 +756,7 @@ func (s *View) memories(q query) []M {
 		var day time.Time
 		var as []*Asset
 		checked := map[time.Time]bool{}
-		for _, a := range s.visible() {
+		for _, a := range s.memorable(s.visible()) {
 			d := dayOf(a)
 			if !checked[d] {
 				if checked[d] = true; s.onThisDayID(d) == id {
@@ -741,7 +779,7 @@ func (s *View) memories(q query) []M {
 			return out
 		}
 		years := map[int][]*Asset{}
-		for _, a := range s.visible() {
+		for _, a := range s.memorable(s.visible()) {
 			if d := time.UnixMilli(a.Local).UTC(); d.Month() == t.Month() && d.Day() == t.Day() && d.Year() < t.Year() {
 				years[d.Year()] = append(years[d.Year()], a)
 			}
@@ -757,8 +795,17 @@ func (s *View) memories(q query) []M {
 		}
 		return out
 	}
-	for _, m := range l.Memories {
-		if m.Owner != me.ID || id != "" && m.ID != id || q.has("isSaved") && m.Saved != q.is("isSaved") || q.str("type") != "" && m.Type != q.str("type") {
+	stored, now := append([]*Memory(nil), l.Memories...), time.Now().UnixMilli()
+	sort.SliceStable(stored, func(i, j int) bool {
+		a, b := stored[i], stored[j]
+		if a.Show != b.Show {
+			return a.Show > b.Show
+		}
+		return a.At > b.At
+	})
+	for _, m := range stored {
+		if m.Owner != me.ID || id != "" && m.ID != id || q.has("isSaved") && m.Saved != q.is("isSaved") || q.str("type") != "" && m.Type != q.str("type") ||
+			q.has("isUpcoming") && (m.Show > now) != q.is("isUpcoming") {
 			continue
 		}
 		var as []*Asset
@@ -767,10 +814,9 @@ func (s *View) memories(q query) []M {
 				as = append(as, a)
 			}
 		}
-		if len(as) == 0 {
+		if as = s.memorable(as); len(as) == 0 {
 			continue
 		}
-		sort.SliceStable(as, func(i, j int) bool { return as[i].Local < as[j].Local })
 		d := M{"id": m.ID, "ownerId": m.Owner, "type": m.Type, "data": json.RawMessage(m.Data), "isSaved": m.Saved, "createdAt": iso(m.Created),
 			"updatedAt": iso(m.Updated), "memoryAt": iso(m.At), "assets": s.assetDtos(as)}
 		if m.Show != 0 {
@@ -781,11 +827,6 @@ func (s *View) memories(q query) []M {
 		}
 		out = append(out, d)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		a, _ := out[i]["showAt"].(string)
-		b, _ := out[j]["showAt"].(string)
-		return a > b
-	})
 	page, size := max(1, q.num("page", 1)), q.num("size", len(out))
 	from := min(len(out), (page-1)*size)
 	return out[from:min(len(out), from+size)]
@@ -906,16 +947,19 @@ func (s *View) api(w http.ResponseWriter, r *http.Request) {
 		sort.SliceStable(out, func(i, j int) bool { return out[i]["createdAt"].(string) > out[j]["createdAt"].(string) })
 		send(w, out)
 	case "albums/statistics":
-		var own, shared int
+		var own, shared, private int
 		for _, a := range l.Albums {
 			if len(a.Users) > 0 && a.Users[0].User == me.ID {
 				own++
+				if len(a.Users) == 1 {
+					private++
+				}
 			}
 			if s.canSee(a) && len(a.Users) > 1 {
 				shared++
 			}
 		}
-		send(w, M{"owned": own, "shared": shared, "notShared": max(0, own-shared)})
+		send(w, M{"owned": own, "shared": shared, "notShared": private})
 	case "people":
 		s.people(w, q)
 	case "search/person":
@@ -992,11 +1036,15 @@ func (s *View) api(w http.ResponseWriter, r *http.Request) {
 		if q.is("withPartners") {
 			partners = s.partners(false)
 		}
+		var shared map[string]bool
+		if q.is("withSharedAlbums") {
+			shared = s.inMyAlbums()
+		}
 		after, okA := parseTime(q.str("fileCreatedAfter"))
 		before, okB := parseTime(q.str("fileCreatedBefore"))
 		out := []M{}
 		for _, a := range l.Assets {
-			if a.Deleted || !vis[a.Visibility] || !a.Exif.Lat.OK || !a.Exif.Lon.OK || !s.mine(a) && !partners[a.Owner] || q.is("isFavorite") && !(a.Favorite && s.mine(a)) ||
+			if a.Deleted || !vis[a.Visibility] || !a.Exif.Lat.OK || !a.Exif.Lon.OK || !s.mine(a) && (!partners[a.Owner] && !shared[a.ID] || a.Visibility != "timeline") || q.is("isFavorite") && !(a.Favorite && s.mine(a)) ||
 				okA && a.FileCreated < after || okB && a.FileCreated > before {
 				continue
 			}
@@ -1145,7 +1193,7 @@ func (s *View) apiItem(w http.ResponseWriter, r *http.Request, seg []string, q q
 			send(w, personDto(p))
 			return
 		case "statistics":
-			send(w, M{"assets": len(s.timeline(query{map[string][]string{"personId": {id}, "visibility": {"timeline"}}}))})
+			send(w, M{"assets": len(s.timeline(query{map[string][]string{"personId": {id}, "visibility": {"timeline"}, "withPartners": {"true"}}}))})
 			return
 		case "thumbnail":
 			s.personThumb(w, r, p)

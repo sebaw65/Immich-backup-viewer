@@ -454,6 +454,19 @@ func (l *Library) link() {
 	}
 }
 
+// stackSize counts the photos in the stack of an asset, without those in the locked folder.
+func (l *Library) stackSize(a *Asset) int {
+	n := 0
+	if a.Stack != "" {
+		for _, x := range l.stacked[a.Stack] {
+			if x.Visibility != "locked" {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 func dumpSource(dump string) (string, error) {
 	st, err := os.Stat(dump)
 	if err != nil {

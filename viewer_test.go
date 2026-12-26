@@ -275,3 +275,166 @@ func TestCancelledThumbnail(t *testing.T) {
 		t.Fatal(p, err)
 	}
 }
+
+func getJSON(t *testing.T, v *View, url string, out any) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	v.api(w, httptest.NewRequest("GET", url, nil))
+	if err := json.Unmarshal(w.Body.Bytes(), out); err != nil {
+		t.Fatal(url, err, w.Body)
+	}
+}
+
+type withID struct{ ID string }
+
+func ids(as []withID) string {
+	out := []string{}
+	for _, a := range as {
+		out = append(out, a.ID)
+	}
+	return strings.Join(out, " ")
+}
+
+// People reach into the photos of partners and shared albums, and count only what their page shows.
+func TestPeopleOfOthers(t *testing.T) {
+	photo := func(id, owner, visibility string, face int32) *Asset {
+		return &Asset{ID: id, Owner: owner, Type: "IMAGE", Visibility: visibility, Faces: []int32{face},
+			Exif: Exif{Lat: Num{1, true}, Lon: Num{2, true}}}
+	}
+	v, _ := testView(t, photo("mine", uid, "timeline", 0), photo("partner", "p", "timeline", 1), photo("shared", "s", "timeline", 2),
+		photo("stranger", "x", "timeline", 3), photo("archived", uid, "archive", 4))
+	l := v.library
+	for _, id := range []string{"mine", "partner", "shared", "stranger"} {
+		l.Faces = append(l.Faces, Face{Asset: id, Person: "ala"})
+	}
+	l.Faces = append(l.Faces, Face{Asset: "archived", Person: "ola"})
+	l.People = []*Person{{ID: "ala", Owner: uid, Name: "Ala"}, {ID: "ola", Owner: uid, Name: "Ola"}}
+	l.Partners = []Partner{{By: "p", With: uid}} // not shown in the main timeline
+	l.Albums = []*Album{{ID: "al", Users: []AlbumUser{{"s", "owner"}, {uid, "viewer"}}, Assets: []string{"shared"}}}
+	l.link()
+
+	var bucket struct{ ID []string }
+	getJSON(t, v, "/api/timeline/bucket?timeBucket=1970-01-01&visibility=timeline&withPartners=true&personId=ala", &bucket)
+	if got := strings.Join(bucket.ID, " "); got != "mine partner shared" {
+		t.Error("photos of a person:", got)
+	}
+	var stats struct{ Assets int }
+	if getJSON(t, v, "/api/people/ala/statistics", &stats); stats.Assets != 3 {
+		t.Error("count of a person:", stats)
+	}
+	var people struct{ People []withID }
+	if getJSON(t, v, "/api/people", &people); ids(people.People) != "ala" { // the page of "ola" would be empty
+		t.Error("people:", people)
+	}
+	var markers []withID
+	if getJSON(t, v, "/api/map/markers", &markers); ids(markers) != "mine" {
+		t.Error("map:", markers)
+	}
+	if getJSON(t, v, "/api/map/markers?withSharedAlbums=true", &markers); ids(markers) != "mine shared" {
+		t.Error("map with shared albums:", markers)
+	}
+}
+
+func TestAlbumCoverAndStatistics(t *testing.T) {
+	v, _ := testView(t,
+		&Asset{ID: "newest", Owner: uid, Visibility: "timeline", FileCreated: 3},
+		&Asset{ID: "motion", Owner: uid, Visibility: "hidden", FileCreated: 4},
+		&Asset{ID: "locked", Owner: uid, Visibility: "locked", FileCreated: 5},
+		&Asset{ID: "trashed", Owner: uid, Visibility: "timeline", Deleted: true, FileCreated: 6},
+		&Asset{ID: "old", Owner: uid, Visibility: "timeline", FileCreated: 1})
+	all := []string{"motion", "locked", "trashed", "old", "newest"}
+	for thumb, want := range map[string]string{"old": "old", "": "newest", "gone": "newest", "motion": "newest", "locked": "newest", "trashed": "newest"} {
+		if got := v.albumDto(&Album{Thumb: thumb, Assets: all})["albumThumbnailAssetId"]; got != want {
+			t.Errorf("cover %q: got %v, want %s", thumb, got, want)
+		}
+	}
+	mine, other := AlbumUser{uid, "owner"}, AlbumUser{"x", "owner"}
+	v.library.Albums = []*Album{{Users: []AlbumUser{mine}}, {Users: []AlbumUser{other, {uid, "viewer"}}}, {Users: []AlbumUser{other, {uid, "viewer"}}}}
+	var n struct{ Owned, Shared, NotShared int }
+	if getJSON(t, v, "/api/albums/statistics", &n); n.Owned != 1 || n.Shared != 2 || n.NotShared != 1 {
+		t.Errorf("%+v", n)
+	}
+}
+
+func TestMemories(t *testing.T) {
+	day := time.Date(2020, 5, 1, 12, 0, 0, 0, time.UTC).UnixMilli()
+	v, _ := testView(t,
+		&Asset{ID: "late", Owner: uid, Type: "IMAGE", Visibility: "timeline", Local: day + 5, FileCreated: day + 5},
+		&Asset{ID: "hidden", Owner: uid, Type: "IMAGE", Visibility: "timeline", Local: day + 1, FileCreated: day + 1, Faces: []int32{0}},
+		&Asset{ID: "early", Owner: uid, Type: "IMAGE", Visibility: "timeline", Local: day, FileCreated: day})
+	l := v.library
+	l.Faces = []Face{{Asset: "hidden", Person: "ex"}}
+	l.People = []*Person{{ID: "ex", Owner: uid, Hidden: true}}
+	show, soon := time.Now().Add(-time.Hour).UnixMilli(), time.Now().Add(time.Hour).UnixMilli()
+	all := []string{"late", "hidden", "early"}
+	l.Memories = []*Memory{
+		{ID: "2019", Owner: uid, Data: "{}", At: 1, Show: show, Assets: all}, {ID: "2021", Owner: uid, Data: "{}", At: 3, Show: show, Assets: all},
+		{ID: "2020", Owner: uid, Data: "{}", At: 2, Show: show, Assets: all}, {ID: "tomorrow", Owner: uid, Data: "{}", Show: soon, Assets: all},
+		{ID: "ex", Owner: uid, Data: "{}", Show: show, Assets: []string{"hidden"}}}
+	l.link()
+	var ms []struct {
+		ID     string
+		Assets []withID
+	}
+	if getJSON(t, v, "/api/memories?for=2026-05-01", &ms); len(ms) != 1 || ids(ms[0].Assets) != "early late" {
+		t.Error("on this day:", ms)
+	}
+	getJSON(t, v, "/api/memories?isUpcoming=false", &ms)
+	if len(ms) != 3 || ms[0].ID != "2021" || ms[1].ID != "2020" || ms[2].ID != "2019" || ids(ms[0].Assets) != "early late" {
+		t.Error("saved:", ms)
+	}
+}
+
+func TestNamesInArchive(t *testing.T) {
+	assets, list := []*Asset{}, []string{}
+	for i, n := range []string{"a.jpg", "a.jpg", "a+1.jpg", "A.JPG", "12:30.jpg"} {
+		id := string(rune('0' + i))
+		assets, list = append(assets, &Asset{ID: id, Owner: uid, Name: n, Path: "/data/upload/u/" + id, Visibility: "timeline"}), append(list, id)
+	}
+	v, dir := testView(t, assets...)
+	for _, id := range list {
+		write(t, filepath.Join(dir, "upload", "u", id), id)
+	}
+	w := httptest.NewRecorder()
+	v.archive(w, httptest.NewRequest("POST", "/", nil), list, "", false)
+	z, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	if err != nil || len(z.File) != len(list) {
+		t.Fatal(err, z)
+	}
+	seen := map[string]bool{}
+	for _, f := range z.File {
+		if n := strings.ToLower(f.Name); seen[n] || strings.Contains(n, ":") {
+			t.Error("Windows cannot unpack", f.Name)
+		} else {
+			seen[n] = true
+		}
+	}
+}
+
+// Scans often have only a date, so their time is exactly midnight.
+func TestOrderBefore1970(t *testing.T) {
+	at := func(id string, d, h int) *Asset {
+		ms := time.Date(1965, 1, d, h, 0, 0, 0, time.UTC).UnixMilli()
+		return &Asset{ID: id, Owner: uid, Type: "IMAGE", Visibility: "timeline", Local: ms, FileCreated: ms}
+	}
+	// taken in another time zone: later on the clock of that day, but earlier in absolute time
+	abroad := at("abroad", 2, 10)
+	abroad.FileCreated -= 14 * 3600000
+	v, _ := testView(t, at("noon", 2, 12), at("midnight", 2, 0), abroad, at("before", 1, 23))
+	var bucket struct{ ID []string }
+	getJSON(t, v, "/api/timeline/bucket?timeBucket=1965-01-01&visibility=timeline", &bucket)
+	if got := strings.Join(bucket.ID, " "); got != "noon midnight abroad before" {
+		t.Error(got)
+	}
+}
+
+func TestStackCountWithoutLocked(t *testing.T) {
+	v, _ := testView(t, &Asset{ID: "a", Owner: uid, Visibility: "timeline", Stack: "st"}, &Asset{ID: "b", Owner: uid, Visibility: "timeline", Stack: "st"},
+		&Asset{ID: "c", Owner: uid, Visibility: "locked", Stack: "st"})
+	v.library.Stacks["st"] = "a"
+	var bucket struct{ Stack [][]string }
+	getJSON(t, v, "/api/timeline/bucket?timeBucket=1970-01-01&visibility=timeline&withStacked=true", &bucket)
+	if len(bucket.Stack) != 1 || bucket.Stack[0][1] != "2" {
+		t.Error(bucket)
+	}
+}
