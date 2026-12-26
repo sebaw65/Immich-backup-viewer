@@ -11,7 +11,9 @@ import (
 
 func showError(msg string) { fmt.Fprintln(os.Stderr, msg) }
 
-func openBrowser(url, _ string) error {
+func openBrowser(url, _ string) error { return openDefault(url) }
+
+func openDefault(url string) error {
 	if runtime.GOOS == "darwin" {
 		return exec.Command("open", url).Start()
 	}

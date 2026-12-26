@@ -86,16 +86,39 @@ func (r *Resolver) Find(server string) string {
 	return ""
 }
 
-func hasMedia(dir string) bool {
-	for _, d := range mediaDirs {
-		if d == "profile" {
-			continue
-		}
-		if st, err := os.Stat(filepath.Join(dir, d)); err == nil && st.IsDir() {
-			return true
+func isDir(p string) bool { st, err := os.Stat(p); return err == nil && st.IsDir() }
+
+// MediaRoot returns the folder that really holds upload, thumbs and so on, or "". Immich's example
+// setup keeps all of them inside a folder called "library", which looks like the "library" subfolder.
+func MediaRoot(dir string) string {
+	for _, d := range []string{dir, filepath.Join(dir, "library")} {
+		for _, sub := range []string{"upload", "thumbs", "encoded-video"} {
+			if isDir(filepath.Join(d, sub)) {
+				return d
+			}
 		}
 	}
-	return false
+	if isDir(filepath.Join(dir, "library")) {
+		return dir
+	}
+	return ""
+}
+
+// Sample counts how many of some assets, spread over the library, have a file in the backup.
+func (r *Resolver) Sample(l *Library) int {
+	const want = 60
+	n := 0
+	for i := 0; i < len(l.Assets); i += max(1, len(l.Assets)/want) {
+		a := l.Assets[i]
+		ok := r.Find(a.Path) != ""
+		for _, f := range a.Files {
+			ok = ok || r.Find(f.Path) != ""
+		}
+		if ok {
+			n++
+		}
+	}
+	return n
 }
 
 func isDump(name string) bool {
@@ -103,73 +126,72 @@ func isDump(name string) bool {
 	return strings.HasSuffix(n, ".sql.gz") || strings.HasSuffix(n, ".sql")
 }
 
-// Discover looks for the newest dump and the media folder around the program.
-func Discover(exeDir string) (dump, media string) {
+// Discover lists the dumps, newest first, and the possible media folders around the program.
+func Discover(exeDir string) (dumps, medias []string) {
 	type found struct {
-		path string
-		time int64
+		path, key string
+		time      int64
 	}
-	var dumps []found
-	var medias []string
-	skip := map[string]bool{}
+	var all []found
+	inMedia, seen := map[string]bool{}, map[string]bool{}
 	for _, d := range mediaDirs {
-		skip[d] = true
+		inMedia[d] = true
 	}
 	var walk func(dir string, depth int)
 	walk = func(dir string, depth int) {
+		if seen[dir] {
+			return
+		}
+		seen[dir] = true
 		ents, err := os.ReadDir(dir)
 		if err != nil {
 			return
 		}
-		media := hasMedia(dir)
-		if media {
+		root := MediaRoot(dir) == dir
+		if root {
 			medias = append(medias, dir)
 		}
 		for _, e := range ents {
 			n := e.Name()
+			if strings.HasPrefix(n, ".") || strings.HasPrefix(n, "$") { // system folders and "._" files from a Mac
+				continue
+			}
 			if e.IsDir() {
-				if depth > 0 && !strings.HasPrefix(n, ".") && !strings.HasPrefix(n, "$") && n != dataDirName && !(media && skip[n]) {
+				if depth > 0 && n != dataDirName && !(root && inMedia[n]) {
 					walk(filepath.Join(dir, n), depth-1)
 				}
 			} else if isDump(n) {
 				if info, err := e.Info(); err == nil && info.Size() > 0 {
-					dumps = append(dumps, found{filepath.Join(dir, n), info.ModTime().UnixNano()})
+					// copying can reset file times, so the date in Immich's own file names goes first
+					_, key, _ := strings.Cut(n, "immich-db-backup-")
+					all = append(all, found{filepath.Join(dir, n), key, info.ModTime().UnixNano()})
 				}
 			}
 		}
 	}
 	walk(exeDir, 3)
-	if len(dumps) == 0 || len(medias) == 0 {
+	if len(all) == 0 || len(medias) == 0 {
 		if parent := filepath.Dir(exeDir); parent != exeDir {
-			walk(parent, 1)
+			walk(parent, 2)
 		}
 	}
-	// copying can reset file times, so the date in Immich's own file names goes first
-	key := func(f found) string {
-		n := filepath.Base(f.path)
-		if i := strings.Index(n, "immich-db-backup-"); i >= 0 {
-			return n[i+len("immich-db-backup-"):]
+	sort.SliceStable(all, func(i, j int) bool {
+		if all[i].key != all[j].key {
+			return all[i].key > all[j].key
 		}
-		return ""
-	}
-	sort.Slice(dumps, func(i, j int) bool {
-		a, b := key(dumps[i]), key(dumps[j])
-		if a != b {
-			return a > b
-		}
-		return dumps[i].time > dumps[j].time
+		return all[i].time > all[j].time
 	})
-	if len(dumps) > 0 {
-		dump = dumps[0].path
+	for _, f := range all {
+		dumps = append(dumps, f.path)
 	}
-	if len(medias) > 0 {
-		media = medias[0]
-		// prefer the media folder that the chosen dump belongs to
-		for _, m := range medias {
-			if strings.HasPrefix(dump, m+string(filepath.Separator)) {
-				media = m
+	// the folder that the newest dump belongs to goes first
+	if len(dumps) > 0 {
+		sort.SliceStable(medias, func(i, j int) bool {
+			in := func(m string) bool {
+				return strings.HasPrefix(dumps[0], strings.TrimSuffix(m, string(filepath.Separator))+string(filepath.Separator))
 			}
-		}
+			return in(medias[i]) && !in(medias[j])
+		})
 	}
 	return
 }

@@ -6,7 +6,7 @@ on:
   pull_request:
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -16,13 +16,42 @@ jobs:
         with: { go-version: '1.26' }
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
+      - name: Compare vendor with the official modules
+        run: |
+          cp -r . /tmp/check && cd /tmp/check
+          mkdir -p web/dist && touch web/dist/index.html
+          go mod tidy && go mod vendor && cat go.sum
+          diff -r vendor "$GITHUB_WORKSPACE/vendor"
       - run: npm install -g pnpm@12
       - run: ./web/build.sh
-      - run: go vet . && go test .
-      - run: go build -trimpath -ldflags "-s -w -H windowsgui -X main.version=${{ github.ref_name }}" -o ImmichViewer.exe .
+      - run: go vet . && GOOS=windows go vet . && go test -race .
+      - run: go build -tags nodynamic -trimpath -ldflags "-s -w -H windowsgui -X main.version=$GITHUB_REF_NAME" -o ImmichViewer.exe .
         env: { GOOS: windows, GOARCH: amd64 }
       - uses: actions/upload-artifact@v4
         with: { name: ImmichViewer, path: ImmichViewer.exe }
-      - if: startsWith(github.ref, 'refs/tags/v')
-        run: gh release create "${{ github.ref_name }}" ImmichViewer.exe --generate-notes
+
+  windows:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: ImmichViewer }
+      - name: Start the program beside a small backup and close it again
+        shell: pwsh
+        run: ./.github/smoke.ps1
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: windows-smoke, path: smoke/, if-no-files-found: ignore }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: ImmichViewer }
+      - run: gh release create "$GITHUB_REF_NAME" ImmichViewer.exe --generate-notes -R "$GITHUB_REPOSITORY"
         env: { GH_TOKEN: '${{ github.token }}' }

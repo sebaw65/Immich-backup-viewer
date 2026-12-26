@@ -25,11 +25,19 @@ func openBrowser(url, profile string) error {
 			if !isFile(exe) {
 				continue
 			}
-			if exec.Command(exe, "--app="+url, "--user-data-dir="+profile, "--start-maximized", "--no-first-run",
-				"--no-default-browser-check", "--disable-sync", "--disable-features=msEdgeSidebarV2").Start() == nil {
+			cmd := exec.Command(exe, "--app="+url, "--user-data-dir="+profile, "--start-maximized", "--no-first-run",
+				"--no-default-browser-check", "--disable-sync", "--disable-background-mode", "--disable-features=msEdgeSidebarV2")
+			cmd.Dir = os.Getenv("SystemRoot") // otherwise the browser keeps the backup drive as its working folder
+			if cmd.Start() == nil {
 				return nil
 			}
 		}
 	}
-	return exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+	return openDefault(url)
+}
+
+func openDefault(url string) error {
+	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	cmd.Dir = os.Getenv("SystemRoot")
+	return cmd.Start()
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"image"
@@ -75,7 +76,7 @@ func sendFile(w http.ResponseWriter, r *http.Request, path, name, contentType st
 	http.ServeContent(w, r, "", st.ModTime(), f)
 }
 
-func (s *Server) assetFile(a *Asset, kind string, edited bool) string {
+func (s *View) assetFile(a *Asset, kind string, edited bool) string {
 	for _, want := range []bool{true, false} {
 		if want && !(edited && a.Edited) {
 			continue
@@ -91,7 +92,33 @@ func (s *Server) assetFile(a *Asset, kind string, edited bool) string {
 	return ""
 }
 
-func (s *Server) thumbnail(w http.ResponseWriter, r *http.Request, a *Asset) {
+// source finds the original. Files of external libraries can only be guessed by their folder and
+// name, so their size has to agree.
+func (s *View) source(a *Asset) string {
+	p := s.paths.Find(a.Path)
+	if p != "" && a.Library != "" && a.Exif.Size > 0 {
+		if st, err := os.Stat(p); err != nil || st.Size() != a.Exif.Size {
+			return ""
+		}
+	}
+	return p
+}
+
+// original returns the file to download and its name, the edited version when asked for.
+func (s *View) original(a *Asset, edited bool) (path, name string) {
+	if edited && a.Edited {
+		for _, f := range a.Files {
+			if f.Type == "fullsize" && f.Edited {
+				if p := s.paths.Find(f.Path); p != "" {
+					return p, strings.TrimSuffix(a.Name, filepath.Ext(a.Name)) + filepath.Ext(p)
+				}
+			}
+		}
+	}
+	return s.source(a), a.Name
+}
+
+func (s *View) thumbnail(w http.ResponseWriter, r *http.Request, a *Asset) {
 	size, edited := r.URL.Query().Get("size"), r.URL.Query().Get("edited") != "false"
 	order := []string{"thumbnail", "preview", "fullsize"}
 	switch size {
@@ -100,7 +127,7 @@ func (s *Server) thumbnail(w http.ResponseWriter, r *http.Request, a *Asset) {
 	case "fullsize", "original":
 		order = []string{"fullsize"}
 		if a.Type == "IMAGE" && !(edited && a.Edited) && browserImage(a.Name) {
-			if p := s.paths.Find(a.Path); p != "" {
+			if p := s.source(a); p != "" {
 				sendFile(w, r, p, "", mimeOf(a.Name))
 				return
 			}
@@ -118,9 +145,12 @@ func (s *Server) thumbnail(w http.ResponseWriter, r *http.Request, a *Asset) {
 		px = 400
 	}
 	if a.Type == "IMAGE" {
-		p, err := s.generate(a, px)
+		p, err := s.generate(r.Context(), a, px)
 		if err == nil {
 			sendFile(w, r, p, "", "image/jpeg")
+			return
+		}
+		if r.Context().Err() != nil {
 			return
 		}
 		logf("thumbnail %s (%s): %v", a.ID, a.Name, err)
@@ -133,30 +163,43 @@ func (s *Server) thumbnail(w http.ResponseWriter, r *http.Request, a *Asset) {
 	fail(w, 404, "Brak miniatury w backupie")
 }
 
+// keyLock lets one request work on a key while others wait, unless they are cancelled.
 type keyLock struct {
 	mu sync.Mutex
-	m  map[string]*sync.Mutex
+	m  map[string]chan struct{}
 }
 
-func (k *keyLock) lock(key string) func() {
-	k.mu.Lock()
-	if k.m == nil {
-		k.m = map[string]*sync.Mutex{}
+func (k *keyLock) lock(ctx context.Context, key string) (func(), error) {
+	for {
+		k.mu.Lock()
+		busy := k.m[key]
+		if busy == nil {
+			done := make(chan struct{})
+			if k.m == nil {
+				k.m = map[string]chan struct{}{}
+			}
+			k.m[key] = done
+			k.mu.Unlock()
+			return func() {
+				k.mu.Lock()
+				delete(k.m, key)
+				k.mu.Unlock()
+				close(done)
+			}, nil
+		}
+		k.mu.Unlock()
+		select {
+		case <-busy:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	l := k.m[key]
-	if l == nil {
-		l = &sync.Mutex{}
-		k.m[key] = l
-	}
-	k.mu.Unlock()
-	l.Lock()
-	return l.Unlock
 }
 
 // generate makes a missing thumbnail once and keeps it in the data folder next to the program.
-func (s *Server) generate(a *Asset, px int) (string, error) {
-	return s.cached(strconv.Itoa(px), a.ID, func() (image.Image, error) {
-		src := s.paths.Find(a.Path)
+func (s *View) generate(ctx context.Context, a *Asset, px int) (string, error) {
+	return s.cached(ctx, strconv.Itoa(px), a.ID, func() (image.Image, error) {
+		src := s.source(a)
 		if src == "" {
 			return nil, os.ErrNotExist
 		}
@@ -168,7 +211,7 @@ func (s *Server) generate(a *Asset, px int) (string, error) {
 	})
 }
 
-func (s *Server) cached(kind, id string, make func() (image.Image, error)) (string, error) {
+func (s *View) cached(ctx context.Context, kind, id string, render func() (image.Image, error)) (string, error) {
 	if len(id) < 4 || strings.ContainsAny(id, `/\.`) {
 		return "", errors.New("bad id")
 	}
@@ -176,13 +219,26 @@ func (s *Server) cached(kind, id string, make func() (image.Image, error)) (stri
 	if isFile(out) {
 		return out, nil
 	}
-	defer s.genKeys.lock(kind + id)()
+	unlock, err := s.genKeys.lock(ctx, kind+id)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	if isFile(out) {
 		return out, nil
 	}
-	s.genSlots <- struct{}{}
+	// the interface cancels requests for photos that were scrolled away
+	select {
+	case s.genSlots <- struct{}{}:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	if ctx.Err() != nil {
+		<-s.genSlots
+		return "", ctx.Err()
+	}
 	defer func() { <-s.genSlots }()
-	img, err := make()
+	img, err := render()
 	if err != nil {
 		return "", err
 	}
@@ -336,7 +392,7 @@ func jpegOrientation(d []byte) int {
 	return 1
 }
 
-func (s *Server) personThumb(w http.ResponseWriter, r *http.Request, p *Person) {
+func (s *View) personThumb(w http.ResponseWriter, r *http.Request, p *Person) {
 	if p.Thumb != "" {
 		if f := s.paths.Find(p.Thumb); f != "" {
 			sendFile(w, r, f, "", mimeOf(f))
@@ -360,12 +416,12 @@ func (s *Server) personThumb(w http.ResponseWriter, r *http.Request, p *Person) 
 		return
 	}
 	a := l.byID[face.Asset]
-	out, err := s.cached("face", p.ID, func() (image.Image, error) {
+	out, err := s.cached(r.Context(), "face", p.ID, func() (image.Image, error) {
 		src := s.assetFile(a, "preview", false)
 		if src == "" {
-			src = s.paths.Find(a.Path)
+			src = s.source(a)
 		}
-		if src == "" || a.Type != "IMAGE" && src == s.paths.Find(a.Path) {
+		if src == "" || a.Type != "IMAGE" && src == s.source(a) {
 			return nil, os.ErrNotExist
 		}
 		img, err := decodeImage(src)
@@ -391,12 +447,12 @@ func (s *Server) personThumb(w http.ResponseWriter, r *http.Request, p *Person) 
 	sendFile(w, r, out, "", "image/jpeg")
 }
 
-func (s *Server) playback(w http.ResponseWriter, r *http.Request, a *Asset) {
+func (s *View) playback(w http.ResponseWriter, r *http.Request, a *Asset) {
 	if p := s.assetFile(a, "encoded_video", false); p != "" {
 		sendFile(w, r, p, "", "video/mp4")
 		return
 	}
-	p := s.paths.Find(a.Path)
+	p := s.source(a)
 	if p == "" {
 		fail(w, 404, "Nie ma tego filmu w backupie")
 		return
@@ -408,7 +464,7 @@ func (s *Server) playback(w http.ResponseWriter, r *http.Request, a *Asset) {
 	sendFile(w, r, p, "", t)
 }
 
-func (s *Server) archive(w http.ResponseWriter, r *http.Request, ids []string, name string) {
+func (s *View) archive(w http.ResponseWriter, r *http.Request, ids []string, name string, edited bool) {
 	if name == "" {
 		name = "immich"
 	}
@@ -423,12 +479,12 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request, ids []string, n
 		if a == nil {
 			continue
 		}
-		p := s.paths.Find(a.Path)
+		p, fileName := s.original(a, edited)
 		if p == "" {
 			missing = append(missing, a.Name)
 			continue
 		}
-		n := strings.NewReplacer("/", "_", `\`, "_").Replace(a.Name)
+		n := strings.NewReplacer("/", "_", `\`, "_").Replace(fileName)
 		used[n]++
 		if c := used[n]; c > 1 {
 			ext := filepath.Ext(n)

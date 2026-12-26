@@ -16,7 +16,7 @@ import (
 )
 
 // Bump when the structures below change, so an old index file is rebuilt.
-const indexVersion = 1
+const indexVersion = 2
 
 type AssetFile struct {
 	Type, Path string
@@ -27,8 +27,7 @@ type Exif struct {
 	Make, Model, Lens, Orientation, City, State, Country, Description string
 	Exposure, TimeZone, Projection                                    string
 	W, H, Size, ISO, Taken, Modified                                  int64
-	Rating                                                            *float64
-	FNumber, Focal, Lat, Lon                                          *float64
+	Rating, FNumber, Focal, Lat, Lon                                  Num
 }
 
 // Asset times are Unix milliseconds. Local holds the wall-clock time stored as if it were UTC.
@@ -355,12 +354,27 @@ func BuildLibrary(dump string, read *atomic.Int64) (*Library, error) {
 		return nil, errNoCopy
 	}
 
+	same := map[string]string{} // repeated texts share memory
+	intern := func(ps ...*string) {
+		for _, p := range ps {
+			if v, ok := same[*p]; ok {
+				*p = v
+			} else {
+				same[*p] = *p
+			}
+		}
+	}
 	for id, a := range assets {
 		if a.Purged {
 			continue
 		}
 		a.Files = append(a.Files, files[id]...)
 		a.Exif = exifs[id]
+		e := &a.Exif
+		intern(&a.Owner, &a.Type, &a.Library, &a.Visibility, &e.Make, &e.Model, &e.Lens, &e.Orientation, &e.City, &e.State, &e.Country, &e.Exposure, &e.TimeZone, &e.Projection)
+		for i := range a.Files {
+			intern(&a.Files[i].Type)
+		}
 		a.Tags = tagged[id]
 		if a.W == 0 || a.H == 0 {
 			a.W, a.H = a.Exif.W, a.Exif.H

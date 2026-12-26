@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -46,9 +47,7 @@ type Config struct {
 type Server struct {
 	exeDir, dataDir, token string
 	web                    fs.FS
-	paths                  *Resolver
-	library                atomic.Pointer[Library]
-	current                atomic.Pointer[User]
+	view                   atomic.Pointer[View]
 	unlocked               atomic.Bool
 	genSlots               chan struct{}
 	genKeys                keyLock
@@ -67,8 +66,17 @@ type Server struct {
 	opened  atomic.Bool
 }
 
-func (s *Server) lib() *Library { return s.library.Load() }
-func (s *Server) user() *User   { return s.current.Load() }
+// View is one loaded backup as seen by one user. A request keeps the view it started with, so
+// loading another backup meanwhile cannot mix the two.
+type View struct {
+	*Server
+	library *Library
+	current *User // nil until a user is chosen
+	paths   *Resolver
+}
+
+func (v *View) lib() *Library { return v.library }
+func (v *View) user() *User   { return v.current }
 
 func logf(f string, a ...any) { log.Printf(f, a...) }
 
@@ -111,18 +119,22 @@ func (s *Server) load() {
 	s.mu.Lock()
 	cfg := s.cfg
 	s.mu.Unlock()
-	dump, media := s.abs(cfg.Dump), s.abs(cfg.Media)
-	if dump == "" || media == "" {
-		d, m := Discover(s.exeDir)
-		if dump == "" {
-			dump = d
-		}
-		if media == "" {
-			media = m
-		}
+	dumps, medias := Discover(s.exeDir)
+	if cfg.Dump != "" {
+		dumps = []string{s.abs(cfg.Dump)}
+	}
+	if cfg.Media != "" {
+		medias = []string{MediaRoot(s.abs(cfg.Media))}
+	}
+	var dump, media string
+	if len(dumps) > 0 {
+		dump = dumps[0]
+	}
+	if len(medias) > 0 {
+		media = medias[0]
 	}
 	s.mu.Lock()
-	s.dump, s.media = dump, media
+	s.dump, s.media, s.dumpSize = dump, media, 0
 	s.mu.Unlock()
 	if dump == "" {
 		s.set("setup", "Nie znalazłem zrzutu bazy (.sql.gz) obok programu.")
@@ -133,7 +145,7 @@ func (s *Server) load() {
 		s.set("setup", "Nie mogę otworzyć zrzutu bazy: "+dump)
 		return
 	}
-	if media == "" || !hasMedia(media) {
+	if media == "" {
 		s.set("setup", "Nie znalazłem folderu ze zdjęciami (z podfolderami upload, library albo thumbs).")
 		return
 	}
@@ -146,18 +158,33 @@ func (s *Server) load() {
 		s.set("setup", err.Error())
 		return
 	}
-	logf("library: %d assets, %d albums, %d people from %s in %s", len(l.Assets), len(l.Albums), len(l.People), dump, time.Since(start))
-	s.paths = NewResolver(media, s.exeDir)
-	s.library.Store(l)
+	debug.FreeOSMemory() // the import leaves a lot behind
+	// several folders can look right, so take the one that really holds the files from this dump
+	paths, found := NewResolver(media, s.exeDir), -1
+	for _, m := range medias {
+		r := NewResolver(m, s.exeDir)
+		if n := r.Sample(l); n > found {
+			media, paths, found = m, r, n
+		}
+	}
+	s.mu.Lock()
+	s.media = media
+	s.mu.Unlock()
+	logf("library: %d assets, %d albums, %d people from %s in %s, files in %s, %d of the sample found", len(l.Assets), len(l.Albums), len(l.People), dump, time.Since(start), media, found)
+	if found == 0 && len(l.Assets) > 0 {
+		s.set("setup", "Zrzut jest dobry, ale w tym folderze nie ma żadnego ze sprawdzonych zdjęć. Wskaż folder, w którym leżą upload, library i thumbs.")
+		return
+	}
 	u := l.userByID[cfg.User]
 	if u == nil && len(l.Users) == 1 {
 		u = l.Users[0]
 	}
+	s.unlocked.Store(false)
+	s.view.Store(&View{s, l, u, paths})
 	if u == nil {
 		s.set("users", "")
 		return
 	}
-	s.current.Store(u)
 	s.set("ready", "")
 }
 
@@ -165,7 +192,8 @@ func (s *Server) status(w http.ResponseWriter) {
 	s.mu.Lock()
 	m := M{"state": s.state, "message": s.message, "dump": s.dump, "media": s.media, "read": s.read.Load(), "size": s.dumpSize, "version": version}
 	s.mu.Unlock()
-	if l := s.lib(); l != nil {
+	if v := s.view.Load(); v != nil {
+		l := v.library
 		count := map[string]int{}
 		for _, a := range l.Assets {
 			count[a.Owner]++
@@ -190,6 +218,10 @@ func (s *Server) viewer(w http.ResponseWriter, r *http.Request, action string) {
 		s.status(w)
 	case action == "alive":
 		s.alive(w, r)
+	case action == "alive.js":
+		w.Header().Set("Content-Type", "text/javascript")
+		w.Header().Set("Cache-Control", "no-store")
+		io.WriteString(w, aliveJS)
 	case action == "users":
 		s.page(w)
 	case action == "open" && r.Method == http.MethodPost:
@@ -198,18 +230,19 @@ func (s *Server) viewer(w http.ResponseWriter, r *http.Request, action string) {
 	case action == "user" && r.Method == http.MethodPost:
 		var d struct{ ID string }
 		json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&d)
-		l := s.lib()
-		if l == nil || l.userByID[d.ID] == nil {
-			fail(w, 404, "Nie ma takiego użytkownika")
+		s.mu.Lock()
+		v := s.view.Load()
+		if s.state == "loading" || v == nil || v.library.userByID[d.ID] == nil {
+			s.mu.Unlock()
+			fail(w, 409, "Nie ma takiego użytkownika")
 			return
 		}
 		s.unlocked.Store(false)
-		s.current.Store(l.userByID[d.ID])
-		s.mu.Lock()
+		s.view.Store(&View{s, v.library, v.library.userByID[d.ID], v.paths})
 		s.cfg.User = d.ID
+		s.state, s.message = "ready", ""
 		s.mu.Unlock()
 		s.saveConfig()
-		s.set("ready", "")
 		w.WriteHeader(204)
 	case action == "config" && r.Method == http.MethodPost:
 		var d Config
@@ -226,7 +259,15 @@ func (s *Server) viewer(w http.ResponseWriter, r *http.Request, action string) {
 		s.mu.Lock()
 		busy := s.state == "loading"
 		if !busy {
-			s.cfg = Config{Dump: clean(d.Dump), Media: clean(d.Media)}
+			s.cfg.Dump, s.cfg.Media = clean(d.Dump), clean(d.Media)
+			// what the program finds by itself is not pinned, so a newer dump is picked up next time
+			dumps, medias := Discover(s.exeDir)
+			if len(dumps) > 0 && s.abs(s.cfg.Dump) == dumps[0] {
+				s.cfg.Dump = ""
+			}
+			if len(medias) > 0 && s.abs(s.cfg.Media) == medias[0] {
+				s.cfg.Media = ""
+			}
 			s.state = "loading"
 		}
 		s.mu.Unlock()
@@ -265,18 +306,31 @@ func (s *Server) alive(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) waitForClose() {
-	idle := 0
+func (s *Server) waitForClose() error {
+	idle, waited := 0, 0
 	for range time.Tick(time.Second) {
+		if !s.opened.Load() {
+			// no window has come up, for example because the browser could not create its profile
+			switch waited++; waited {
+			case 60:
+				logf("no window after 60 s, trying the default browser")
+				if err := openDefault(windowURL); err != nil {
+					logf("default browser: %v", err)
+				}
+			case 180:
+				return errors.New("Okno przeglądarki się nie otworzyło. Sprawdź, czy na dysku jest wolne miejsce i czy działa Edge albo Chrome.")
+			}
+		}
 		// alive requests are active too, so only count what is on top of them
 		if s.opened.Load() && s.windows.Load() == 0 && s.active.Load() == 0 {
 			if idle++; idle >= 10 {
-				return
+				return nil
 			}
 		} else {
 			idle = 0
 		}
 	}
+	return nil
 }
 
 func (s *Server) page(w http.ResponseWriter) {
@@ -285,7 +339,10 @@ func (s *Server) page(w http.ResponseWriter) {
 	io.WriteString(w, startPage)
 }
 
-const aliveScript = `<script>new EventSource("/_viewer/alive")</script>`
+// One shared connection for all windows: browsers allow only six per address.
+const aliveJS = `const s = new EventSource("/_viewer/alive"); onconnect = () => {};`
+
+const aliveScript = `<script>try{new SharedWorker("/_viewer/alive.js")}catch{new EventSource("/_viewer/alive")}</script>`
 
 func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(r.URL.Path, "/")
@@ -410,7 +467,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case !ready:
 		s.page(w)
 	case strings.HasPrefix(r.URL.Path, "/api/"):
-		s.api(w, r)
+		if v := s.view.Load(); v != nil && v.current != nil {
+			(&View{s, v.library, v.current, v.paths}).api(w, r)
+		} else {
+			fail(w, 503, "Backup jest jeszcze wczytywany")
+		}
 	default:
 		s.static(w, r)
 	}
@@ -489,6 +550,7 @@ func run() error {
 		return err
 	}
 	s.token = hex.EncodeToString(key)
+	debug.SetGCPercent(50) // a large library stays in memory for the whole run; keep the garbage on top small
 
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", preferredPort))
 	if err != nil {
@@ -507,12 +569,12 @@ func run() error {
 	go s.load()
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)
-	closed := make(chan struct{})
+	closed := make(chan error, 1)
 	if *noWindow {
 		fmt.Println(windowURL)
 	} else {
 		s.openWindow()
-		go func() { s.waitForClose(); close(closed) }()
+		go func() { closed <- s.waitForClose() }()
 	}
 	select {
 	case err := <-done:
@@ -520,8 +582,9 @@ func run() error {
 			return err
 		}
 	case <-stop:
-	case <-closed:
-		logf("window closed")
+	case err := <-closed:
+		logf("closing")
+		return err
 	}
 	return nil
 }

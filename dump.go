@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -50,15 +51,19 @@ func (r *Row) Int(names ...string) int64 {
 	v, _ := strconv.ParseInt(r.Str(names...), 10, 64)
 	return v
 }
-func (r *Row) Float(name string) *float64 {
-	if r.Null(name) {
-		return nil
-	}
+
+// Num is an optional number. A pointer would lose the value 0 in the index file (gob drops it).
+type Num struct {
+	V  float64
+	OK bool
+}
+
+func (r *Row) Float(name string) Num {
 	v, err := strconv.ParseFloat(r.Str(name), 64)
-	if err != nil {
-		return nil
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) { // JSON cannot carry NaN
+		return Num{}
 	}
-	return &v
+	return Num{v, true}
 }
 
 // Time returns milliseconds since the epoch, 0 when NULL or unreadable.

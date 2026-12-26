@@ -22,7 +22,9 @@ type M = map[string]any
 func send(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	json.NewEncoder(w).Encode(v)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		logf("answer not sent: %v", err)
+	}
 }
 
 func fail(w http.ResponseWriter, code int, msg string) {
@@ -51,11 +53,11 @@ func num(n int64) any {
 	}
 	return n
 }
-func ptr(f *float64) any {
-	if f == nil {
+func ptr(f Num) any {
+	if !f.OK {
 		return nil
 	}
-	return *f
+	return f.V
 }
 func dur(n int64) any {
 	if n < 0 {
@@ -110,7 +112,7 @@ func tagDto(t *Tag) M {
 	return m
 }
 
-func (s *Server) assetDto(a *Asset) M {
+func (s *View) assetDto(a *Asset) M {
 	l := s.lib()
 	e := a.Exif
 	tags, people, seen := []any{}, []any{}, map[string]bool{}
@@ -133,7 +135,7 @@ func (s *Server) assetDto(a *Asset) M {
 		"id": a.ID, "ownerId": a.Owner, "owner": userDto(l.userByID[a.Owner]), "libraryId": null(a.Library), "type": a.Type,
 		"originalPath": a.Path, "originalFileName": a.Name, "originalMimeType": mimeOf(a.Name), "thumbhash": null(a.Thumbhash),
 		"createdAt": iso(a.Created), "fileCreatedAt": iso(a.FileCreated), "fileModifiedAt": iso(a.FileModified),
-		"localDateTime": iso(a.Local), "updatedAt": iso(a.Updated), "isFavorite": a.Favorite, "isArchived": a.Visibility == "archive",
+		"localDateTime": iso(a.Local), "updatedAt": iso(a.Updated), "isFavorite": a.Favorite && s.mine(a), "isArchived": a.Visibility == "archive",
 		"isTrashed": a.Deleted, "visibility": a.Visibility, "duration": dur(a.Duration), "livePhotoVideoId": null(a.LiveVideo),
 		"checksum": a.Checksum, "isOffline": false, "hasMetadata": true, "duplicateId": null(a.Duplicate), "isEdited": a.Edited,
 		"width": num(a.W), "height": num(a.H), "tags": tags, "people": people, "stack": stack,
@@ -148,7 +150,7 @@ func (s *Server) assetDto(a *Asset) M {
 	}
 }
 
-func (s *Server) assetDtos(as []*Asset) []M {
+func (s *View) assetDtos(as []*Asset) []M {
 	out := make([]M, 0, len(as))
 	for _, a := range as {
 		out = append(out, s.assetDto(a))
@@ -156,7 +158,7 @@ func (s *Server) assetDtos(as []*Asset) []M {
 	return out
 }
 
-func (s *Server) personOf(f *Face) *Person {
+func (s *View) personOf(f *Face) *Person {
 	if f.Person == "" {
 		return nil
 	}
@@ -170,7 +172,7 @@ func (s *Server) personOf(f *Face) *Person {
 	return nil
 }
 
-func (s *Server) hasPerson(a *Asset, id string) bool {
+func (s *View) hasPerson(a *Asset, id string) bool {
 	l := s.lib()
 	for _, f := range a.Faces {
 		if l.Faces[f].Person == id {
@@ -181,7 +183,7 @@ func (s *Server) hasPerson(a *Asset, id string) bool {
 }
 
 // asset applies the one access rule that matters in a single-user viewer: the locked folder needs its PIN.
-func (s *Server) asset(_ *http.Request, id string) *Asset {
+func (s *View) asset(_ *http.Request, id string) *Asset {
 	a := s.lib().byID[id]
 	if a == nil || a.Visibility == "locked" && !(s.unlocked.Load() && a.Owner == s.user().ID) {
 		return nil
@@ -189,9 +191,9 @@ func (s *Server) asset(_ *http.Request, id string) *Asset {
 	return a
 }
 
-func (s *Server) mine(a *Asset) bool { return a.Owner == s.user().ID }
+func (s *View) mine(a *Asset) bool { return a.Owner == s.user().ID }
 
-func (s *Server) partners(timelineOnly bool) map[string]bool {
+func (s *View) partners(timelineOnly bool) map[string]bool {
 	out := map[string]bool{}
 	for _, p := range s.lib().Partners {
 		if p.With == s.user().ID && (p.InTimeline || !timelineOnly) {
@@ -201,7 +203,7 @@ func (s *Server) partners(timelineOnly bool) map[string]bool {
 	return out
 }
 
-func (s *Server) albumDto(a *Album) M {
+func (s *View) albumDto(a *Album) M {
 	l := s.lib()
 	var count int
 	var first, last int64
@@ -241,7 +243,7 @@ func (s *Server) albumDto(a *Album) M {
 	return m
 }
 
-func (s *Server) canSee(a *Album) bool {
+func (s *View) canSee(a *Album) bool {
 	for _, u := range a.Users {
 		if u.User == s.user().ID {
 			return true
@@ -268,7 +270,7 @@ func (q query) num(k string, def int) int {
 }
 
 // timeline returns the assets behind a timeline request, newest first.
-func (s *Server) timeline(q query) []*Asset {
+func (s *View) timeline(q query) []*Asset {
 	l := s.lib()
 	var inAlbum map[string]bool
 	if id := q.str("albumId"); id != "" {
@@ -324,7 +326,7 @@ func (s *Server) timeline(q query) []*Asset {
 		} else if !owners[a.Owner] {
 			continue
 		}
-		if q.has("isFavorite") && a.Favorite != fav || person != "" && !s.hasPerson(a, person) {
+		if q.has("isFavorite") && (a.Favorite && s.mine(a)) != fav || person != "" && !s.hasPerson(a, person) {
 			continue
 		}
 		if t := q.str("assetType"); t != "" && a.Type != t {
@@ -342,15 +344,15 @@ func (s *Server) timeline(q query) []*Asset {
 		if q.is("withStacked") && a.Stack != "" && l.Stacks[a.Stack] != a.ID && l.byID[l.Stacks[a.Stack]] != nil {
 			continue
 		}
-		gps := a.Exif.Lat != nil && a.Exif.Lon != nil
+		gps := a.Exif.Lat.OK && a.Exif.Lon.OK
 		if q.has("hasCoordinates") && gps != q.is("hasCoordinates") {
 			continue
 		}
 		if hasBox { // west,south,east,north; west > east crosses the date line
-			if !gps || *a.Exif.Lat < bb[1] || *a.Exif.Lat > bb[3] {
+			if !gps || a.Exif.Lat.V < bb[1] || a.Exif.Lat.V > bb[3] {
 				continue
 			}
-			lon := *a.Exif.Lon
+			lon := a.Exif.Lon.V
 			if bb[0] <= bb[2] && (lon < bb[0] || lon > bb[2]) || bb[0] > bb[2] && lon < bb[0] && lon > bb[2] {
 				continue
 			}
@@ -369,7 +371,7 @@ func bucketTime(a *Asset, q query) int64 {
 
 func month(ms int64) string { return time.UnixMilli(ms).UTC().Format("2006-01") + "-01" }
 
-func (s *Server) buckets(w http.ResponseWriter, q query) {
+func (s *View) buckets(w http.ResponseWriter, q query) {
 	counts := map[string]int{}
 	for _, a := range s.timeline(q) {
 		counts[month(bucketTime(a, q))]++
@@ -390,7 +392,7 @@ func (s *Server) buckets(w http.ResponseWriter, q query) {
 	send(w, out)
 }
 
-func (s *Server) bucket(w http.ResponseWriter, q query) {
+func (s *View) bucket(w http.ResponseWriter, q query) {
 	l := s.lib()
 	want := strings.TrimLeft(q.str("timeBucket"), "+-")
 	want = want[:min(10, len(want))]
@@ -433,7 +435,7 @@ func (s *Server) bucket(w http.ResponseWriter, q query) {
 		add("createdAt", iso(a.Created))
 		add("fileCreatedAt", iso(a.FileCreated))
 		add("localOffsetHours", float64(a.Local-a.FileCreated)/3600000)
-		add("isFavorite", a.Favorite)
+		add("isFavorite", a.Favorite && s.mine(a))
 		add("isImage", a.Type == "IMAGE")
 		add("isTrashed", a.Deleted)
 		add("visibility", a.Visibility)
@@ -464,7 +466,7 @@ func (s *Server) bucket(w http.ResponseWriter, q query) {
 	send(w, c)
 }
 
-func (s *Server) people(w http.ResponseWriter, q query) {
+func (s *View) people(w http.ResponseWriter, q query) {
 	l, me := s.lib(), s.user()
 	count := map[string]int{}
 	for i := range l.Faces {
@@ -535,8 +537,14 @@ func parseTime(v any) (int64, bool) {
 	return 0, false
 }
 
-func (s *Server) search(d M) []*Asset {
+func (s *View) search(d M) []*Asset {
 	l := s.lib()
+	// better nothing than everything for a filter that the viewer does not know
+	for _, k := range []string{"ocr", "queryAssetId", "filter", "encodedVideoPath", "previewPath", "thumbnailPath"} {
+		if v := d[k]; v != nil && v != "" {
+			return nil
+		}
+	}
 	text := func(k string) string { v, _ := d[k].(string); return fold(strings.TrimSpace(v)) }
 	set := func(k string) []string {
 		var out []string
@@ -571,7 +579,7 @@ func (s *Server) search(d M) []*Asset {
 		key string
 		get func(*Asset) bool
 	}{
-		{"isFavorite", func(a *Asset) bool { return a.Favorite }}, {"isMotion", func(a *Asset) bool { return a.LiveVideo != "" }},
+		{"isFavorite", func(a *Asset) bool { return a.Favorite && s.mine(a) }}, {"isMotion", func(a *Asset) bool { return a.LiveVideo != "" }},
 	}
 	times := []struct {
 		key string
@@ -643,7 +651,7 @@ next:
 		}
 		if v, ok := d["rating"]; ok {
 			r, isNum := v.(float64)
-			if isNum != (a.Exif.Rating != nil) || isNum && *a.Exif.Rating != r {
+			if isNum != a.Exif.Rating.OK || isNum && a.Exif.Rating.V != r {
 				continue
 			}
 		}
@@ -664,7 +672,7 @@ next:
 	return out
 }
 
-func (s *Server) searchPage(w http.ResponseWriter, d M) {
+func (s *View) searchPage(w http.ResponseWriter, d M) {
 	as := s.search(d)
 	page, size := 1, 250
 	if v, ok := d["page"].(float64); ok && v >= 1 {
@@ -682,11 +690,11 @@ func (s *Server) searchPage(w http.ResponseWriter, d M) {
 	send(w, M{"assets": M{"count": to - from, "items": s.assetDtos(as[from:to]), "nextPage": next, "nextCursor": nil}})
 }
 
-func (s *Server) visible() []*Asset {
+func (s *View) visible() []*Asset {
 	return s.timeline(query{map[string][]string{"visibility": {"timeline"}}})
 }
 
-func (s *Server) memories(q query) []M {
+func (s *View) memories(q query) []M {
 	l, me := s.lib(), s.user()
 	out := []M{}
 	if day := q.str("for"); day != "" {
@@ -753,7 +761,7 @@ func (s *Server) memories(q query) []M {
 
 func folderOf(p string) string { return p[:max(0, strings.LastIndex(p, "/"))] }
 
-func (s *Server) api(w http.ResponseWriter, r *http.Request) {
+func (s *View) api(w http.ResponseWriter, r *http.Request) {
 	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api"), "/")
 	seg := strings.Split(path, "/")
 	q := query{r.URL.Query()}
@@ -956,7 +964,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		before, okB := parseTime(q.str("fileCreatedBefore"))
 		out := []M{}
 		for _, a := range l.Assets {
-			if a.Deleted || !vis[a.Visibility] || a.Exif.Lat == nil || a.Exif.Lon == nil || !s.mine(a) && !partners[a.Owner] || q.is("isFavorite") && !a.Favorite ||
+			if a.Deleted || !vis[a.Visibility] || !a.Exif.Lat.OK || !a.Exif.Lon.OK || !s.mine(a) && !partners[a.Owner] || q.is("isFavorite") && !(a.Favorite && s.mine(a)) ||
 				okA && a.FileCreated < after || okB && a.FileCreated > before {
 				continue
 			}
@@ -1025,11 +1033,11 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 }
 
 func marker(a *Asset) M {
-	return M{"id": a.ID, "lat": *a.Exif.Lat, "lon": *a.Exif.Lon, "city": null(a.Exif.City), "state": null(a.Exif.State), "country": null(a.Exif.Country)}
+	return M{"id": a.ID, "lat": a.Exif.Lat.V, "lon": a.Exif.Lon.V, "city": null(a.Exif.City), "state": null(a.Exif.State), "country": null(a.Exif.Country)}
 }
 
 // apiItem handles /collection/:id and /collection/:id/detail
-func (s *Server) apiItem(w http.ResponseWriter, r *http.Request, seg []string, q query) {
+func (s *View) apiItem(w http.ResponseWriter, r *http.Request, seg []string, q query) {
 	l, me := s.lib(), s.user()
 	if len(seg) < 2 {
 		fail(w, 404, "Ta funkcja nie jest dostępna w podglądzie backupu")
@@ -1050,8 +1058,8 @@ func (s *Server) apiItem(w http.ResponseWriter, r *http.Request, seg []string, q
 			s.thumbnail(w, r, a)
 			return
 		case "original":
-			if p := s.paths.Find(a.Path); p != "" {
-				sendFile(w, r, p, a.Name, mimeOf(a.Name))
+			if p, name := s.original(a, q.is("edited")); p != "" {
+				sendFile(w, r, p, name, mimeOf(name))
 			} else {
 				fail(w, 404, "Nie ma tego pliku w backupie: "+a.Name)
 			}
@@ -1081,7 +1089,7 @@ func (s *Server) apiItem(w http.ResponseWriter, r *http.Request, seg []string, q
 		case "map-markers":
 			out := []M{}
 			for _, x := range a.Assets {
-				if y := l.byID[x]; y != nil && !y.Deleted && y.Visibility != "locked" && y.Exif.Lat != nil && y.Exif.Lon != nil {
+				if y := l.byID[x]; y != nil && !y.Deleted && y.Visibility != "locked" && y.Exif.Lat.OK && y.Exif.Lon.OK {
 					out = append(out, marker(y))
 				}
 			}
@@ -1151,7 +1159,7 @@ func (s *Server) apiItem(w http.ResponseWriter, r *http.Request, seg []string, q
 
 func readOnly(w http.ResponseWriter) { fail(w, 403, "Backup jest tylko do odczytu") }
 
-func (s *Server) apiPost(w http.ResponseWriter, r *http.Request, path string) {
+func (s *View) apiPost(w http.ResponseWriter, r *http.Request, path string) {
 	d := M{}
 	isForm := strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded")
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<20))
@@ -1168,6 +1176,7 @@ func (s *Server) apiPost(w http.ResponseWriter, r *http.Request, path string) {
 			ids = append(ids, id)
 		}
 		d["assetIds"] = ids
+		d["edited"] = r.PostForm.Get("edited") == "true"
 	} else if len(body) > 0 && json.Unmarshal(body, &d) != nil {
 		fail(w, 400, "Nieprawidłowe zapytanie")
 		return
@@ -1207,6 +1216,14 @@ func (s *Server) apiPost(w http.ResponseWriter, r *http.Request, path string) {
 				cur, size = []string{}, 0
 			}
 		}
+		// videos of live photos come along, except those that are embedded in the photo anyway
+		for _, id := range append([]string(nil), list...) {
+			if a := s.asset(r, id); a != nil && a.LiveVideo != "" {
+				if v := s.lib().byID[a.LiveVideo]; v != nil && !strings.Contains(v.Path, "encoded-video/") {
+					list = append(list, v.ID)
+				}
+			}
+		}
 		for _, id := range list {
 			a := s.asset(r, id)
 			if a == nil || a.Deleted {
@@ -1224,7 +1241,7 @@ func (s *Server) apiPost(w http.ResponseWriter, r *http.Request, path string) {
 		send(w, M{"totalSize": total, "archives": archives})
 	case "download/archive":
 		name, _ := d["archiveName"].(string)
-		s.archive(w, r, ids(), name)
+		s.archive(w, r, ids(), name, d["edited"] == true)
 	case "auth/session/unlock":
 		pin, _ := d["pinCode"].(string)
 		if h := s.user().PinCode; h == "" || bcrypt.CompareHashAndPassword([]byte(h), []byte(pin)) != nil {
@@ -1241,7 +1258,7 @@ func (s *Server) apiPost(w http.ResponseWriter, r *http.Request, path string) {
 	}
 }
 
-func (s *Server) preferences() M {
+func (s *View) preferences() M {
 	on := M{"enabled": true, "sidebarWeb": true}
 	return M{
 		"albums": M{"defaultAssetOrder": "desc"}, "folders": on, "tags": on, "memories": M{"enabled": true, "sidebarWeb": true, "duration": 5},
