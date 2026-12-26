@@ -33,7 +33,7 @@ jobs:
         run: |
           git ls-files -z > /tmp/files
           tar czf BackupViewer-source.tar.gz --exclude=node_modules --exclude=.svelte-kit --exclude=.immich/web/build \
-            --null -T /tmp/files --no-null .immich/{LICENSE,package.json,pnpm-lock.yaml,pnpm-workspace.yaml,web,packages,i18n}
+            --null -T /tmp/files --no-null .immich/{LICENSE,.pnpmfile.cjs,package.json,pnpm-lock.yaml,pnpm-workspace.yaml,web,packages,i18n}
       - uses: actions/upload-artifact@v4
         with: { name: BackupViewer-source, path: BackupViewer-source.tar.gz }
 

@@ -81,6 +81,7 @@
   }
   $("form").onsubmit = async (e) => {
     e.preventDefault();
+    shown = undefined; // the next answer can be the same state with another message
     await post("config", { dump: $("dump").value, media: $("media").value });
     if (choosing) return location.replace("/");
     tick();

@@ -92,16 +92,29 @@ func (s *View) assetFile(a *Asset, kind string, edited bool) string {
 	return ""
 }
 
-// source finds the original. Files of external libraries can only be guessed by their folder and
-// name, so their size has to agree.
+// source finds the original. A file that was only recognised by its last folders and name, like
+// those of external libraries, can be a different photo, so its size has to agree.
 func (s *View) source(a *Asset) string {
 	p := s.paths.Find(a.Path)
-	if p != "" && a.Library != "" && a.Exif.Size > 0 {
+	if p != "" && a.Exif.Size > 0 && (a.Library != "" || !sameMediaPath(a.Path, p)) {
 		if st, err := os.Stat(p); err != nil || st.Size() != a.Exif.Size {
 			return ""
 		}
 	}
 	return p
+}
+
+// sameMediaPath tells whether the paths agree from Immich's own folder (upload, library) on.
+func sameMediaPath(server, local string) bool {
+	segs := strings.Split(strings.ReplaceAll(server, `\`, "/"), "/")
+	for i, s := range segs {
+		if s == "upload" || s == "library" {
+			if strings.HasSuffix(filepath.ToSlash(local), "/"+strings.Join(segs[i:], "/")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // original returns the file to download and its name, the edited version when asked for.
@@ -404,7 +417,7 @@ func (s *View) personThumb(w http.ResponseWriter, r *http.Request, p *Person) {
 	var face *Face
 	for i := range l.Faces {
 		f := &l.Faces[i]
-		if f.Person == p.ID && (face == nil || f.ID == p.FaceID) && l.byID[f.Asset] != nil && f.X2 > f.X1 && f.W > 0 && f.H > 0 {
+		if f.Person == p.ID && (face == nil || f.ID == p.FaceID) && l.byID[f.Asset] != nil && l.byID[f.Asset].Visibility != "locked" && f.X2 > f.X1 && f.W > 0 && f.H > 0 {
 			face = f
 			if f.ID == p.FaceID {
 				break
@@ -464,6 +477,22 @@ func (s *View) playback(w http.ResponseWriter, r *http.Request, a *Asset) {
 	sendFile(w, r, p, "", t)
 }
 
+// readErr remembers a failed read, to tell a damaged file from a cancelled download.
+type readErr struct {
+	io.Reader
+	err error
+}
+
+func (r *readErr) Read(b []byte) (int, error) {
+	n, err := r.Reader.Read(b)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return n, err
+}
+
+var openFile = func(p string) (io.ReadCloser, error) { return os.Open(p) } // replaced in tests
+
 func (s *View) archive(w http.ResponseWriter, r *http.Request, ids []string, name string, edited bool) {
 	if name == "" {
 		name = "immich"
@@ -490,25 +519,30 @@ func (s *View) archive(w http.ResponseWriter, r *http.Request, ids []string, nam
 			ext := filepath.Ext(n)
 			n = strings.TrimSuffix(n, ext) + "+" + strconv.Itoa(c-1) + ext
 		}
-		out, err := z.CreateHeader(&zip.FileHeader{Name: n, Method: zip.Store, Modified: time.UnixMilli(a.FileCreated)})
-		if err != nil {
-			return
-		}
-		f, err := os.Open(p)
+		f, err := openFile(p)
 		if err != nil {
 			missing = append(missing, a.Name)
 			continue
 		}
-		_, err = io.Copy(out, f)
-		f.Close()
+		out, err := z.CreateHeader(&zip.FileHeader{Name: n, Method: zip.Store, Modified: time.UnixMilli(a.FileCreated)})
 		if err != nil {
+			f.Close()
+			return
+		}
+		in := &readErr{Reader: f}
+		_, err = io.Copy(out, in)
+		f.Close()
+		if in.err != nil {
+			logf("archive: %s: %v", a.Name, in.err)
+			missing = append(missing, a.Name+" (plik uszkodzony, w archiwum jest tylko początek)")
+		} else if err != nil {
 			logf("archive: %v", err)
 			return
 		}
 	}
 	if len(missing) > 0 {
 		if out, err := z.Create("BRAKUJACE_PLIKI.txt"); err == nil {
-			io.WriteString(out, "Tych plików nie ma w backupie:\r\n"+strings.Join(missing, "\r\n")+"\r\n")
+			io.WriteString(out, "Tych plików nie ma w backupie albo nie dało się ich odczytać:\r\n"+strings.Join(missing, "\r\n")+"\r\n")
 		}
 	}
 }

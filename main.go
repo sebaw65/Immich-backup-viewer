@@ -51,7 +51,7 @@ type Server struct {
 	exeDir, dataDir, token string
 	web                    fs.FS
 	view                   atomic.Pointer[View]
-	unlocked               atomic.Bool
+	unlockedUntil          atomic.Int64 // when the locked folder asks for its PIN again
 	genSlots               chan struct{}
 	genKeys                keyLock
 
@@ -80,6 +80,22 @@ type View struct {
 
 func (v *View) lib() *Library { return v.library }
 func (v *View) user() *User   { return v.current }
+
+// unlock opens the locked folder. As in Immich it closes again after 15 minutes without use.
+func (s *Server) unlock()          { s.unlockedUntil.Store(time.Now().Add(15 * time.Minute).UnixMilli()) }
+func (s *Server) lock()            { s.unlockedUntil.Store(0) }
+func (s *Server) isUnlocked() bool { return time.Now().UnixMilli() < s.unlockedUntil.Load() }
+
+// useLocked is isUnlocked for requests that really show the locked folder, which keep it open.
+func (s *Server) useLocked() bool {
+	until := s.unlockedUntil.Load()
+	now := time.Now()
+	if now.UnixMilli() >= until {
+		return false
+	}
+	s.unlockedUntil.CompareAndSwap(until, now.Add(15*time.Minute).UnixMilli()) // unless it was locked meanwhile
+	return true
+}
 
 func logf(f string, a ...any) { log.Printf(f, a...) }
 
@@ -182,7 +198,7 @@ func (s *Server) load() {
 	if u == nil && len(l.Users) == 1 {
 		u = l.Users[0]
 	}
-	s.unlocked.Store(false)
+	s.lock()
 	s.view.Store(&View{s, l, u, paths})
 	if u == nil {
 		s.set("users", "")
@@ -245,7 +261,7 @@ func (s *Server) viewer(w http.ResponseWriter, r *http.Request, action string) {
 			fail(w, 409, "Nie ma takiego użytkownika")
 			return
 		}
-		s.unlocked.Store(false)
+		s.lock()
 		s.view.Store(&View{s, v.library, v.library.userByID[d.ID], v.paths})
 		s.cfg.User = d.ID
 		s.state, s.message = "ready", ""
