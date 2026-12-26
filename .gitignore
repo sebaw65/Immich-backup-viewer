@@ -1,0 +1,6 @@
+third_party/
+web/dist/
+build/
+.immich/
+BackupViewer-data/
+*.exe
