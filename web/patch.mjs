@@ -177,6 +177,11 @@ edit(
   [/\n\s*<ContextMenuButton\n\s*items=\{\[SelectFeaturePhoto[\s\S]*?\/>/g, ''],
   [/\n\s*<MenuOption\n\s*icon=\{mdiAccountMultipleCheckOutline\}[\s\S]*?\/>/g, ''],
 );
+// the server program reads the fifth part, so the list beside the map shows the same photos as the map
+edit(`${user}/map/[[photos=photos]]/[[assetId=id]]/MapTimelinePanel.svelte`, [
+  '${ceil(bbox.north, 6)}`',
+  "${ceil(bbox.north, 6)}${$mapSettings.withSharedAlbums ? ',shared' : ''}`",
+]);
 edit(`${user}/trash/${tail}`, [/\n\s*<RestoreAction [^\n]*\/>/g, ''], [/\n      <p class="p-4 font-medium[\s\S]*?<\/p>/g, '']);
 edit(`${user}/memories/[id]/${tail.replace('+page', 'MemoryViewer')}`, [
   /<div class="flex items-center">\s*<IconButton\s*icon=\{current\.memory\.isSaved[\s\S]*?<\/ButtonContextMenu>\s*<\/div>/g,

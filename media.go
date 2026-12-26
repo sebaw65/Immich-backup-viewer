@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -493,6 +494,22 @@ func (r *readErr) Read(b []byte) (int, error) {
 
 var openFile = func(p string) (io.ReadCloser, error) { return os.Open(p) } // replaced in tests
 
+var reservedName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)`)
+
+// safeName changes what Windows does not allow in file names.
+func safeName(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if r < ' ' || strings.ContainsRune(`<>:"/\|?*`, r) {
+			return '_'
+		}
+		return r
+	}, name)
+	if name = strings.TrimRight(name, ". "); name == "" || reservedName.MatchString(name) {
+		name = "_" + name
+	}
+	return name
+}
+
 func (s *View) archive(w http.ResponseWriter, r *http.Request, ids []string, name string, edited bool) {
 	if name == "" {
 		name = "immich"
@@ -501,7 +518,7 @@ func (s *View) archive(w http.ResponseWriter, r *http.Request, ids []string, nam
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + ".zip"}))
 	z := zip.NewWriter(w)
 	defer z.Close()
-	used := map[string]int{}
+	used := map[string]bool{}
 	missing := []string{}
 	for _, id := range ids {
 		a := s.asset(r, id)
@@ -513,12 +530,13 @@ func (s *View) archive(w http.ResponseWriter, r *http.Request, ids []string, nam
 			missing = append(missing, a.Name)
 			continue
 		}
-		n := strings.NewReplacer("/", "_", `\`, "_").Replace(fileName)
-		used[n]++
-		if c := used[n]; c > 1 {
-			ext := filepath.Ext(n)
-			n = strings.TrimSuffix(n, ext) + "+" + strconv.Itoa(c-1) + ext
+		n := safeName(fileName)
+		ext := filepath.Ext(n)
+		base := strings.TrimSuffix(n, ext)
+		for c := 1; used[strings.ToLower(n)]; c++ { // Windows does not tell a.jpg from A.JPG
+			n = base + "+" + strconv.Itoa(c) + ext
 		}
+		used[strings.ToLower(n)] = true
 		f, err := openFile(p)
 		if err != nil {
 			missing = append(missing, a.Name)
