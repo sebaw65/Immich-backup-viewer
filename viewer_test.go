@@ -333,6 +333,19 @@ func TestPeopleOfOthers(t *testing.T) {
 	if getJSON(t, v, "/api/map/markers?withSharedAlbums=true", &markers); ids(markers) != "mine shared" {
 		t.Error("map with shared albums:", markers)
 	}
+	// the list beside the map follows the same setting, see MapTimelinePanel in web/patch.mjs
+	for box, want := range map[string]string{"1,0,3,2": "mine archived", "1,0,3,2,shared": "mine shared archived", "5,5,6,6,shared": ""} {
+		getJSON(t, v, "/api/timeline/bucket?timeBucket=1970-01-01&bbox="+box, &bucket)
+		if got := strings.Join(bucket.ID, " "); got != want {
+			t.Errorf("list beside the map, %s: %s", box, got)
+		}
+	}
+	// what others have archived or deleted is not shown
+	l.byID["shared"].Visibility = "archive"
+	getJSON(t, v, "/api/timeline/bucket?timeBucket=1970-01-01&personId=ala", &bucket)
+	if got := strings.Join(bucket.ID, " "); got != "mine" {
+		t.Error("archived by others:", got)
+	}
 }
 
 func TestAlbumCoverAndStatistics(t *testing.T) {
@@ -365,7 +378,10 @@ func TestMemories(t *testing.T) {
 	l := v.library
 	l.Faces = []Face{{Asset: "hidden", Person: "ex"}}
 	l.People = []*Person{{ID: "ex", Owner: uid, Hidden: true}}
-	show, soon := time.Now().Add(-time.Hour).UnixMilli(), time.Now().Add(time.Hour).UnixMilli()
+	local := time.Local
+	time.Local = time.FixedZone("CET", 3600)
+	defer func() { time.Local = local }()
+	show, soon := time.Now().Add(30*time.Minute).UnixMilli(), time.Now().Add(90*time.Minute).UnixMilli() // Immich stores the local time as UTC
 	all := []string{"late", "hidden", "early"}
 	l.Memories = []*Memory{
 		{ID: "2019", Owner: uid, Data: "{}", At: 1, Show: show, Assets: all}, {ID: "2021", Owner: uid, Data: "{}", At: 3, Show: show, Assets: all},
@@ -387,8 +403,8 @@ func TestMemories(t *testing.T) {
 
 func TestNamesInArchive(t *testing.T) {
 	assets, list := []*Asset{}, []string{}
-	for i, n := range []string{"a.jpg", "a.jpg", "a+1.jpg", "A.JPG", "12:30.jpg"} {
-		id := string(rune('0' + i))
+	for i, n := range []string{"a.jpg", "a.jpg", "a+1.jpg", "A.JPG", "12:30.jpg", "CON.jpg", "nul", "com1.tar.gz", "end.", "end ", "..", "console.jpg"} {
+		id := string(rune('a' + i))
 		assets, list = append(assets, &Asset{ID: id, Owner: uid, Name: n, Path: "/data/upload/u/" + id, Visibility: "timeline"}), append(list, id)
 	}
 	v, dir := testView(t, assets...)
@@ -401,9 +417,12 @@ func TestNamesInArchive(t *testing.T) {
 	if err != nil || len(z.File) != len(list) {
 		t.Fatal(err, z)
 	}
+	if last := z.File[len(z.File)-1].Name; last != "console.jpg" {
+		t.Error("changed for no reason:", last)
+	}
 	seen := map[string]bool{}
 	for _, f := range z.File {
-		if n := strings.ToLower(f.Name); seen[n] || strings.Contains(n, ":") {
+		if n := strings.ToLower(f.Name); seen[n] || strings.Contains(n, ":") || strings.HasPrefix(n, "con.") || strings.HasPrefix(n, "nul") || strings.HasPrefix(n, "com1.") || strings.TrimRight(n, ". ") != n {
 			t.Error("Windows cannot unpack", f.Name)
 		} else {
 			seen[n] = true

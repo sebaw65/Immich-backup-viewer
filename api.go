@@ -307,8 +307,11 @@ func (s *View) timeline(q query) []*Asset {
 		}
 	}
 	owners, person := map[string]bool{s.user().ID: true}, q.str("personId")
+	box := strings.Split(q.str("bbox"), ",")
+	// the list beside the map adds a fifth part when the map shows shared albums (see web/patch.mjs)
+	mapShared := len(box) == 5 && box[4] == "shared"
 	var shared map[string]bool
-	if person != "" { // a person can also be in photos of all partners and in shared albums
+	if person != "" || mapShared { // a person can also be in photos of all partners and in shared albums
 		shared = s.inMyAlbums()
 	}
 	if u := q.str("userId"); u != "" {
@@ -318,11 +321,10 @@ func (s *View) timeline(q query) []*Asset {
 			owners[p] = true
 		}
 	}
-	box := strings.Split(q.str("bbox"), ",")
 	var bb [4]float64
-	hasBox := len(box) == 4
-	for i := range box {
-		if hasBox {
+	hasBox := len(box) == 4 || mapShared
+	if hasBox {
+		for i := range bb {
 			bb[i], _ = strconv.ParseFloat(box[i], 64)
 		}
 	}
@@ -340,7 +342,7 @@ func (s *View) timeline(q query) []*Asset {
 			if !inAlbum[a.ID] {
 				continue
 			}
-		} else if !owners[a.Owner] && !shared[a.ID] {
+		} else if !owners[a.Owner] && !shared[a.ID] || !s.mine(a) && (a.Visibility != "timeline" || a.Deleted) {
 			continue
 		}
 		if q.has("isFavorite") && (a.Favorite && s.mine(a)) != fav || person != "" && !s.hasPerson(a, person) {
@@ -795,7 +797,9 @@ func (s *View) memories(q query) []M {
 		}
 		return out
 	}
-	stored, now := append([]*Memory(nil), l.Memories...), time.Now().UnixMilli()
+	stored, now := append([]*Memory(nil), l.Memories...), time.Now()
+	_, zone := now.Zone()
+	today := now.UnixMilli() + int64(zone)*1000 // Immich stores the time on the clock as if it were UTC
 	sort.SliceStable(stored, func(i, j int) bool {
 		a, b := stored[i], stored[j]
 		if a.Show != b.Show {
@@ -805,7 +809,7 @@ func (s *View) memories(q query) []M {
 	})
 	for _, m := range stored {
 		if m.Owner != me.ID || id != "" && m.ID != id || q.has("isSaved") && m.Saved != q.is("isSaved") || q.str("type") != "" && m.Type != q.str("type") ||
-			q.has("isUpcoming") && (m.Show > now) != q.is("isUpcoming") {
+			q.has("isUpcoming") && (m.Show > today) != q.is("isUpcoming") {
 			continue
 		}
 		var as []*Asset

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -493,14 +494,20 @@ func (r *readErr) Read(b []byte) (int, error) {
 
 var openFile = func(p string) (io.ReadCloser, error) { return os.Open(p) } // replaced in tests
 
-// safeName replaces the characters that Windows does not allow in file names.
+var reservedName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)`)
+
+// safeName changes what Windows does not allow in file names.
 func safeName(name string) string {
-	return strings.Map(func(r rune) rune {
+	name = strings.Map(func(r rune) rune {
 		if r < ' ' || strings.ContainsRune(`<>:"/\|?*`, r) {
 			return '_'
 		}
 		return r
 	}, name)
+	if name = strings.TrimRight(name, ". "); name == "" || reservedName.MatchString(name) {
+		name = "_" + name
+	}
+	return name
 }
 
 func (s *View) archive(w http.ResponseWriter, r *http.Request, ids []string, name string, edited bool) {
