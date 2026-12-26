@@ -29,6 +29,13 @@ jobs:
         env: { GOOS: windows, GOARCH: amd64 }
       - uses: actions/upload-artifact@v4
         with: { name: ImmichViewer, path: ImmichViewer.exe }
+      - name: Pack the source of this build, with the changed Immich interface
+        run: |
+          git ls-files -z > /tmp/files
+          tar czf ImmichViewer-source.tar.gz --exclude=node_modules --exclude=.svelte-kit --exclude=.immich/web/build \
+            --null -T /tmp/files --no-null .immich/{LICENSE,package.json,pnpm-lock.yaml,pnpm-workspace.yaml,web,packages,i18n}
+      - uses: actions/upload-artifact@v4
+        with: { name: ImmichViewer-source, path: ImmichViewer-source.tar.gz }
 
   windows:
     needs: build
@@ -53,5 +60,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { name: ImmichViewer }
-      - run: gh release create "$GITHUB_REF_NAME" ImmichViewer.exe --generate-notes -R "$GITHUB_REPOSITORY"
+      - uses: actions/download-artifact@v4
+        with: { name: ImmichViewer-source }
+      - run: gh release create "$GITHUB_REF_NAME" ImmichViewer.exe ImmichViewer-source.tar.gz --generate-notes -R "$GITHUB_REPOSITORY"
         env: { GH_TOKEN: '${{ github.token }}' }

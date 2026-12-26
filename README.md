@@ -52,4 +52,8 @@ Do pracy nad kodem: `go run . -dir /ścieżka/do/backupu -no-window` wypisuje ad
 
 ## Licencja
 
-Front pochodzi z Immicha i jest na licencji AGPL-3.0, więc zbudowany `.exe` można rozpowszechniać tylko na jej warunkach. Projekt nie jest powiązany z zespołem Immicha.
+[AGPL-3.0](LICENSE). Każdy może używać programu za darmo, prywatnie i komercyjnie, a także go zmieniać i rozpowszechniać. Kto przekazuje program dalej, także zmieniony, musi zachować tę samą licencję i udostępnić kod źródłowy.
+
+Interfejs to zmieniona wersja interfejsu [Immicha 4.0.1](https://github.com/immich-app/immich/tree/v4.0.1) (AGPL-3.0). Dekoder HEIC zawiera [imazen/heic](https://github.com/imazen/heic) (AGPL-3.0). Licencje pozostałych bibliotek pokazuje program pod linkiem „Licencje i kod źródłowy”. Komponent FUTO Backups jest usuwany podczas budowania, bo ma inną licencję.
+
+Projekt nie jest powiązany z zespołem Immicha ani z FUTO.

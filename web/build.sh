@@ -20,4 +20,9 @@ cp -r "$src/web/build" web/dist
 # keep one copy of each file: gzipped when that exists (every browser accepts it), plain otherwise
 find web/dist -name '*.br' -delete
 find web/dist -name '*.gz' | while read -r f; do [ "$f" = web/dist/index.html.gz ] && rm "$f" || rm -f "${f%.gz}"; done
+if find web/dist -name '*.js.gz' -exec zcat {} + | grep -q '/api/futo-backups'; then
+  echo "FUTO Backups is still in the interface" >&2
+  exit 1
+fi
+node web/notices.mjs "$src" > web/dist/licenses.txt
 du -sh web/dist

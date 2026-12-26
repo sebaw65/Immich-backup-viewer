@@ -1,6 +1,6 @@
 // Turns the Immich web app into a read-only one. Usage: node patch.mjs <immich checkout>
 // Every edit must match, so a changed Immich version fails here instead of in the browser.
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const src = path.join(process.argv[2], 'web', 'src');
@@ -108,6 +108,7 @@ replace(
 <div class="ms-4 mt-auto mb-6 pt-6 text-xs wrap-anywhere text-gray-500 dark:text-gray-400">
   <p class="font-medium">Podgląd backupu, tylko do odczytu</p>
   <p class="mt-1">{dumpName}</p>
+  <a href="/_viewer/licenses" target="_blank" class="mt-1 inline-block underline">Licencje i kod źródłowy</a>
 </div>
 `,
 );
@@ -181,4 +182,31 @@ edit(`${user}/memories/[id]/${tail.replace('+page', 'MemoryViewer')}`, [
   /<div class="flex items-center">\s*<IconButton\s*icon=\{current\.memory\.isSaved[\s\S]*?<\/ButtonContextMenu>\s*<\/div>/g,
   '<div></div>',
 ]);
+
+// FUTO Backups: the viewer cannot use it, and its licence (Source First) does not fit into an AGPL program
+const futo = '@futo-org/';
+rmSync(path.join(src, 'routes/admin/backups'), { recursive: true });
+rmSync(path.join(src, 'routes/maintenance/MaintenanceRestoreFlow.svelte'));
+replace('routes/maintenance/+page.svelte', nothing);
+edit(
+  'lib/components/layouts/AdminPageLayout.svelte',
+  [/\n  import \{ ImmichBackupsAdminNavButton \}[^\n]*/g, ''],
+  [/\n\s*<ImmichBackupsAdminNavButton [^\n]*/g, ''],
+);
+edit(
+  'lib/managers/language-manager.svelte.ts',
+  [/\nimport \{ setYuccaLanguage \}[^\n]*/g, ''],
+  [/\n    await setYuccaLanguage\([^\n]*/g, ''],
+  ['import { convertBCP47, langs }', 'import { langs }'],
+);
+edit(
+  'routes/+layout.ts',
+  [/\nimport \{ configureYucca \}[^\n]*/g, ''],
+  [/\n  configureYucca\([^\n]*/g, ''],
+);
+for (const name of readdirSync(src, { recursive: true })) {
+  if (/\.(ts|js|svelte|css)$/.test(name) && readFileSync(path.join(src, name), 'utf8').includes(futo)) {
+    throw new Error(`${name} still uses ${futo}`);
+  }
+}
 console.log(`patched ${src} (${wrapped} action lists)`);

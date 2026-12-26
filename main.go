@@ -33,6 +33,9 @@ const (
 //go:embed all:web/dist
 var webFS embed.FS
 
+//go:embed LICENSE
+var licenseText string
+
 //go:embed start.html
 var startPage string
 
@@ -222,6 +225,8 @@ func (s *Server) viewer(w http.ResponseWriter, r *http.Request, action string) {
 		w.Header().Set("Content-Type", "text/javascript")
 		w.Header().Set("Cache-Control", "no-store")
 		io.WriteString(w, aliveJS)
+	case action == "licenses":
+		s.licenses(w)
 	case action == "users":
 		s.page(w)
 	case action == "open" && r.Method == http.MethodPost:
@@ -337,6 +342,45 @@ func (s *Server) page(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	io.WriteString(w, startPage)
+}
+
+const repoURL = "https://github.com/sebaw65/Immich-backup-viewer"
+
+// sourceURL points to the exact code this program was built from.
+func sourceURL() string {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		for _, x := range bi.Settings {
+			if x.Key == "vcs.revision" {
+				return repoURL + "/tree/" + x.Value
+			}
+		}
+	}
+	return repoURL
+}
+
+func (s *Server) licenses(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	fmt.Fprintf(w, `Immich Backup Viewer %s
+Copyright (c) 2026 Sebastian Wierzbicki
+
+Program jest wolnym oprogramowaniem na licencji GNU AGPL w wersji 3. Możesz go za darmo używać,
+kopiować, zmieniać i rozpowszechniać, prywatnie i komercyjnie, na warunkach tej licencji.
+Program nie ma ŻADNEJ GWARANCJI.
+
+Kod źródłowy tej wersji: %s
+
+Interfejs to zmieniona wersja interfejsu Immicha 4.0.1 (https://github.com/immich-app/immich, AGPL-3.0),
+przerobiona w 2026 roku na tylko do odczytu. Zmiany są w pliku web/patch.mjs.
+Projekt nie jest powiązany z zespołem Immicha ani z FUTO.
+
+Niżej: pełny tekst licencji, potem licencje użytych bibliotek.
+
+%s
+`, version, sourceURL(), licenseText)
+	if b, err := fs.ReadFile(s.web, "licenses.txt"); err == nil {
+		w.Write(b)
+	}
 }
 
 // One shared connection for all windows: browsers allow only six per address.
