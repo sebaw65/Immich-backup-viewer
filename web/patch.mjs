@@ -1,6 +1,6 @@
 // Turns the Immich web app into a read-only one. Usage: node patch.mjs <immich checkout>
 // Every edit must match, so a changed Immich version fails here instead of in the browser.
-import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const src = path.join(process.argv[2], 'web', 'src');
@@ -26,7 +26,7 @@ const replace = (file, text) => {
 
 writeFileSync(
   path.join(src, 'lib/utils/read-only.ts'),
-  `// Added by Immich Backup Viewer: only actions that change nothing stay available.
+  `// Added by Backup Viewer for Immich: only actions that change nothing stay available.
 const allowed = new Set([
   'Cast', 'Copy', 'Download', 'DownloadOriginal', 'Info', 'KeyboardShortcuts', 'LockSession', 'PlayMotionPhoto', 'PlaySlideshow',
   'StopMotionPhoto', 'ViewInTimeline', 'ZoomIn', 'ZoomOut',
@@ -209,4 +209,43 @@ for (const name of readdirSync(src, { recursive: true })) {
     throw new Error(`${name} still uses ${futo}`);
   }
 }
+
+// own name and icon: Immich's are trademarks that its licence does not cover
+const appName = 'Backup Viewer for Immich';
+const brand = path.join(import.meta.dirname, 'brand');
+const icons = ['icon.svg', 'favicon.ico', 'apple-icon-180.png', 'manifest-icon-192.maskable.png', 'manifest-icon-512.maskable.png'];
+for (const name of icons) {
+  readFileSync(path.join(src, '../static', name)); // must exist
+  copyFileSync(path.join(brand, name), path.join(src, '../static', name));
+}
+for (const name of ['icon', 'inline-light', 'inline-dark']) {
+  copyFileSync(path.join(brand, `${name}.svg`), path.join(src, `viewer-${name}.svg`));
+}
+rmSync(path.join(src, '../static/feature-panel.png'), { force: true });
+edit('../static/manifest.json', [/"(name|short_name)": "Immich"/g, `"$1": "${appName}"`], [/"description": "[^"]*"/g, '"description": "Read-only viewer for Immich backups"']);
+edit('routes/+layout.svelte', ["|| 'Web'} - Immich</title>", `|| 'Backup'} - ${appName}</title>`]);
+edit('routes/+layout.ts', ["title: 'Immich'", "title: 'Backup'"]);
+edit(
+  'app.html',
+  [/<svg [\s\S]*?<\/svg>/g, readFileSync(path.join(brand, 'icon.svg'), 'utf8').trim()],
+  [/,\s*loadspin 8s linear infinite/g, ''],
+);
+edit(
+  '../vite.config.ts',
+  ['const notFoundGetLine', `// Added by ${appName}: every logo of @immich/ui is replaced with the viewer's own
+const ownLogos = (): Plugin => ({
+  name: 'viewer:logos',
+  enforce: 'pre',
+  resolveId(source) {
+    const [, kind] = /\\/immich-logo(-[a-z-]+)?\\.svg$/.exec(source) ?? [];
+    if (/\\/immich-logo[^/]*\\.svg$/.test(source)) {
+      const file = !kind ? 'icon' : kind.endsWith('dark') ? 'inline-dark' : 'inline-light';
+      return path.join(import.meta.dirname, \`src/viewer-\${file}.svg\`);
+    }
+  },
+});
+
+const notFoundGetLine`],
+  ['  plugins: [\n', '  plugins: [\n    ownLogos(),\n'],
+);
 console.log(`patched ${src} (${wrapped} action lists)`);

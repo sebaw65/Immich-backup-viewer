@@ -1,4 +1,4 @@
-// Immich Backup Viewer shows an Immich backup (photo folders + database dump) in Immich's own
+// Backup Viewer for Immich shows an Immich backup (photo folders + database dump) in Immich's own
 // interface, without a server. Photos and the dump are only ever opened for reading.
 package main
 
@@ -26,7 +26,7 @@ import (
 )
 
 const (
-	dataDirName   = "ImmichViewer-data"
+	dataDirName   = "BackupViewer-data"
 	preferredPort = 38217 // a fixed port keeps the interface settings that the browser stores per address
 )
 
@@ -225,6 +225,9 @@ func (s *Server) viewer(w http.ResponseWriter, r *http.Request, action string) {
 		w.Header().Set("Content-Type", "text/javascript")
 		w.Header().Set("Cache-Control", "no-store")
 		io.WriteString(w, aliveJS)
+	case action == "icon.svg":
+		r.URL.Path = "/icon.svg"
+		s.static(w, r)
 	case action == "licenses":
 		s.licenses(w)
 	case action == "users":
@@ -361,7 +364,7 @@ func sourceURL() string {
 func (s *Server) licenses(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	fmt.Fprintf(w, `Immich Backup Viewer %s
+	fmt.Fprintf(w, `Backup Viewer for Immich %s
 Copyright (c) 2026 Sebastian Wierzbicki
 
 Program jest wolnym oprogramowaniem na licencji GNU AGPL w wersji 3. Możesz go za darmo używać,
@@ -580,7 +583,7 @@ func run() error {
 		log.SetOutput(f)
 		defer f.Close()
 	}
-	logf("Immich Backup Viewer %s, folder %s", version, exeDir)
+	logf("Backup Viewer for Immich %s, folder %s", version, exeDir)
 	if s.web, err = fs.Sub(webFS, "web/dist"); err != nil {
 		return err
 	}
