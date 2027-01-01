@@ -86,7 +86,7 @@
     <p id="needServer">Teraz widzisz wyniki z backupu. Żeby zmieniać coś na serwerze, najpierw kliknij „Szukaj na serwerze”. Twoje wybory zostaną.</p>
     <div id="remote">
       <form id="ssh">
-        <p>Immich nie umie łączyć plików między kontami, więc program robi to na dysku serwera przez SSH. Połącz się z systemem, w którym działa Immich (przy Proxmoxie to jego kontener albo maszyna, a nie sam Proxmox). Wystarczy użytkownik, który może zapisywać w folderze zdjęć. Program nie zapisuje hasła.</p>
+        <p>Immich nie umie łączyć plików między kontami, więc program robi to na dysku serwera przez SSH. Podaj serwer, na którym działa Immich. Program sam znajdzie zdjęcia: bezpośrednio na nim, w kontenerze Dockera albo Podmana, a po połączeniu z Proxmoxem także w kontenerze LXC. Użytkownik musi mieć prawo zapisu w folderze zdjęć, a przy kontenerach dostęp do nich. Hasła program nie zapisuje.</p>
         <label for="address">Adres SSH</label>
         <input id="address" placeholder="192.168.1.10" spellcheck="false" autocomplete="off" required />
         <label for="user">Użytkownik</label>
@@ -121,6 +121,7 @@
         </div>
       </div>
       <p class="error" id="sshError" role="alert" hidden></p>
+      <div class="box" id="places" hidden></div>
       <div id="job" role="status" hidden>
         <p id="jobText"></p>
         <progress id="bar" aria-label="Postęp"></progress>
@@ -252,7 +253,13 @@
     $("remote").hidden = !server && !ssh.joined && !ssh.connected;
     $("ssh").hidden = ssh.connected || !$("trust").hidden;
     $("steps").hidden = !ssh.connected;
-    $("connected").textContent = "Połączono: " + ssh.user + " na " + ssh.address + ". Zacznij od sprawdzenia, potem połącz pliki.";
+    $("connected").textContent = "Połączono: " + ssh.user + " na " + ssh.address + ". " + (state.place ? "Zdjęcia: " + state.place + "." : "Zacznij od sprawdzenia, potem połącz pliki.");
+    $("places").hidden = !state.places.length;
+    $("places").replaceChildren(el("p", { textContent: "W którym miejscu działa Immich?" }), el("div", { className: "row" }, ...state.places.map((name, i) => {
+      const b = el("button", { type: "button", textContent: name });
+      b.onclick = async () => { try { await call("place", { place: i }); await refresh(); } catch (e) { error("sshError", e); } };
+      return b;
+    })));
     const busy = !!job?.running;
     for (const id of ["check", "link", "undo", "otherServer", "yes"]) $(id).disabled = busy;
     if (!server || !merge.length) $("check").disabled = true;

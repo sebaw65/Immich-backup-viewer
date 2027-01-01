@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +20,9 @@ import (
 
 // The duplicates page can run its script on the server by itself, over SSH. Like the API keys,
 // the password stays in memory; only the address, the user name and the server's key are saved.
+
+//go:embed find-photos.sh
+var findScript string
 
 type sshLogin struct {
 	addr, user string
@@ -138,6 +143,105 @@ func (l *sshLogin) dial(ctx context.Context, known string) (*ssh.Client, error) 
 	return ssh.NewClient(c, chans, reqs), nil
 }
 
+// place is where the server keeps the photos under the paths that Immich knows: the system that SSH
+// leads to, or a container on it. The script has to run there.
+type place struct {
+	sudo            bool
+	lxc             string // Proxmox container number
+	runtime, id     string // "docker" or "podman", and the container
+	name            string
+	found, writable int
+	first           string // tells whether two places show the same files
+}
+
+var placeID = regexp.MustCompile(`^[0-9a-zA-Z]+$`)
+
+// Label describes the place to the user.
+func (p place) Label() string {
+	switch {
+	case p.runtime != "":
+		return "kontener " + map[string]string{"docker": "Dockera", "podman": "Podmana"}[p.runtime] + " " + p.name
+	case p.lxc != "":
+		return "kontener LXC " + p.lxc + " (" + p.name + ")"
+	}
+	return "bezpośrednio na serwerze"
+}
+
+// command starts a shell in the place, which reads the script from its input.
+func (p place) command(option string) string {
+	c := ""
+	if p.sudo {
+		c += "sudo -n "
+	}
+	if p.lxc != "" {
+		c += "pct exec " + p.lxc + " -- "
+	}
+	if p.runtime != "" {
+		c += p.runtime + " exec -i " + p.id + " "
+	}
+	// through sh, because the user's own shell can be a different one
+	return "sh -c 'PATH=$PATH:/usr/local/bin:/usr/sbin:/sbin; export PATH; exec " + c + strings.TrimSpace("env BACKUP_VIEWER_REPORT=1 sh -s -- "+option) + "'"
+}
+
+func parsePlace(line string) (p place, ok bool) {
+	f := strings.Split(line, "|")
+	if len(f) != 9 || f[0] != "@place" || f[1] != "" && f[1] != "sudo -n" {
+		return p, false
+	}
+	p = place{sudo: f[1] != "", lxc: f[2], runtime: f[3], id: f[4], name: f[5], first: f[8]}
+	// these become part of a command
+	if p.lxc != "" && !placeID.MatchString(p.lxc) || p.runtime != "" && (p.runtime != "docker" && p.runtime != "podman" || !placeID.MatchString(p.id)) {
+		return p, false
+	}
+	p.found, _ = strconv.Atoi(f[6])
+	p.writable, _ = strconv.Atoi(f[7])
+	return p, p.found > 0
+}
+
+// findPlaces looks for the photos at these paths. Places that show the same files count as one.
+func findPlaces(ctx context.Context, c *ssh.Client, paths []string) ([]place, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	defer context.AfterFunc(ctx, func() { c.Close() })()
+	s, err := c.NewSession()
+	if err != nil {
+		return nil, err
+	}
+	defer s.Close()
+	args := ""
+	for _, p := range paths {
+		args += " " + shellQuote(p)
+	}
+	s.Stdin = strings.NewReader("set --" + args + "\n" + strings.ReplaceAll(findScript, "\r\n", "\n"))
+	out, err := s.Output("sh -s")
+	if !strings.HasSuffix(strings.TrimSpace(string(out)), "@end") {
+		logf("looking for photos: %v", err)
+		return nil, errors.New("Nie udało się przeszukać serwera. Potrzebny jest system Linux z powłoką sh.")
+	}
+	return choosePlaces(strings.Split(string(out), "\n")), nil
+}
+
+func choosePlaces(lines []string) []place {
+	places := []place{}
+next:
+	for _, line := range lines {
+		p, ok := parsePlace(strings.TrimSpace(line))
+		if !ok {
+			continue
+		}
+		for i, q := range places {
+			if p.first != "" && p.first == q.first {
+				if p.writable > q.writable {
+					places[i] = p
+				}
+				continue next
+			}
+		}
+		places = append(places, p)
+	}
+	return places
+}
+
 // scriptRun is what the script reports. A result is "ready", "changed", "already" or "problem".
 type scriptRun struct {
 	results []string
@@ -147,7 +251,7 @@ type scriptRun struct {
 }
 
 // runScript sends the script to a shell on the server. each is called after every pair.
-func runScript(ctx context.Context, c *ssh.Client, text, option string, each func(result string)) (*scriptRun, error) {
+func runScript(ctx context.Context, c *ssh.Client, command, text string, each func(result string)) (*scriptRun, error) {
 	s, err := c.NewSession()
 	if err != nil {
 		return nil, err
@@ -161,7 +265,7 @@ func runScript(ctx context.Context, c *ssh.Client, text, option string, each fun
 	if err != nil {
 		return nil, err
 	}
-	if err := s.Start(strings.TrimSpace("env BACKUP_VIEWER_REPORT=1 sh -s -- " + option)); err != nil {
+	if err := s.Start(command); err != nil {
 		return nil, err
 	}
 	run := &scriptRun{}

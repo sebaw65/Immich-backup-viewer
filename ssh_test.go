@@ -85,7 +85,7 @@ func sshServer(t *testing.T, host ssh.Signer, client ssh.PublicKey, logins *atom
 							cmd.Stdin, cmd.Stderr = ch, ch.Stderr()
 							out, _ := cmd.StdoutPipe()
 							cmd.Start()
-							if n := cut.Load(); n > 0 {
+							if n := cut.Load(); n > 0 && strings.Contains(p.Command, "REPORT") {
 								io.CopyN(ch, out, n)
 								conn.Close()
 								cmd.Process.Kill()
@@ -227,6 +227,27 @@ func TestSSHAddress(t *testing.T) {
 	for in, want := range map[string]string{"192.168.1.10": "192.168.1.10:22", " immich.lan:2222 ": "immich.lan:2222", "fe80::1": "[fe80::1]:22", "": "", "root@host": "", "host:x": ""} {
 		if got, err := sshAddress(in); got != want || (err != nil) != (want == "") {
 			t.Errorf("%q: %q, %v", in, got, err)
+		}
+	}
+}
+
+func TestPlaces(t *testing.T) {
+	got := choosePlaces([]string{
+		"banner", "@place|||||3|0|8:1", "@place|sudo -n|||||3|3|8:1", // the same files, writable with sudo
+		"@place|sudo -n||docker|abc123|immich_server|2|2|9:5", "@place|sudo -n|101|||immich|3|3|8:1",
+		"@place|sudo -n|101|docker|def|immich / server|1|1|9:6", "@place||1;reboot|||x|3|3|7:7", "@place||1|docker|$(x)|y|3|3|7:8", "@end",
+	})
+	want := []string{
+		"exec sudo -n env BACKUP_VIEWER_REPORT=1 sh -s -- --polacz'",
+		"exec sudo -n docker exec -i abc123 env BACKUP_VIEWER_REPORT=1 sh -s -- --polacz'",
+		"exec sudo -n pct exec 101 -- docker exec -i def env BACKUP_VIEWER_REPORT=1 sh -s -- --polacz'",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%+v", got)
+	}
+	for i, p := range got {
+		if c := p.command("--polacz"); !strings.HasSuffix(c, want[i]) {
+			t.Error(c)
 		}
 	}
 }

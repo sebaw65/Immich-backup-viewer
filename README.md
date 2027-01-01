@@ -37,11 +37,13 @@ Immich looks for duplicates within one account only. The “Duplikaty” (Duplic
 
 1. Enter the address of your Immich server and add an API key for each account (permissions `user.read`, `asset.read`, `asset.view`, `album.read`), then search. Or search the open backup, which needs no server.
 2. Look through the pairs and mark each one “Zaznacz do połączenia” (Mark for joining) or “Pomiń” (Skip). This changes nothing yet.
-3. Connect to the server over SSH, with a password or a private key. Log in to the system that Immich runs in, as a user who can write to the photo folder (for example `immich`). Check the files first, then join them. “Cofnij połączenie” (Undo) splits them into separate copies again.
+3. Connect to the server over SSH, with a password or a private key. Check the files first, then join them. “Cofnij połączenie” (Undo) splits them into separate copies again.
+
+The program finds the photos on the server by itself: directly on a Linux system, in a Docker or Podman container, or, when you connect to a Proxmox host, in an LXC container (also in Docker inside it). The user needs the right to write to the photo folder and to use the containers: root, a member of the `docker` group, or a user with `sudo` that asks for no password.
 
 Joining turns the identical files into hard links: each account keeps its photo, albums and favorites, but the data is on the disk once. Deleting the photo in one account leaves it in the other. Immich's database is not touched.
 
-Without SSH, for example when Immich runs in Docker, download the script from the same page and run it yourself on the server, or inside the Immich container:
+Without SSH, download the script from the same page and run it yourself on the server, or inside the Immich container:
 
 ```
 sh polacz-duplikaty.sh            # compares the files and reports, changes nothing
@@ -76,7 +78,7 @@ For working on the code: `go run . -dir /path/to/backup -no-window` prints the a
 | `paths.go` | looks for the backup and turns server paths into files on the drive |
 | `api.go`, `media.go` | answer the web app the way the Immich server does, read only |
 | `duplicates.go`, `duplicates.html` | the duplicates page: reads from the server or the backup, saves decisions |
-| `ssh.go`, `link-duplicates.sh` | the script that joins the files on the server, and running it over SSH |
+| `ssh.go`, `find-photos.sh`, `link-duplicates.sh` | finding the photos on the server over SSH, and the script that joins them |
 | `main.go`, `window_*.go`, `start.html` | the program, its window and the start page |
 | `web/patch.mjs` | changes to the Immich web app |
 

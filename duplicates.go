@@ -83,6 +83,8 @@ type Duplicates struct {
 	login            *sshLogin         // nil while not connected
 	hostKeys         map[string]string // SSH address -> key that the user has accepted
 	joined           map[string][]Pair // SSH address -> what the program joined there
+	place            *place            // where the script runs, nil until it is known
+	places           []place           // more than one while the user has to choose
 	job              *job
 	reviewed         string // the pairs that the last check has looked at; only these can be joined
 }
@@ -423,7 +425,8 @@ func (s *Server) addAccount(ctx context.Context, address, key string) error {
 	defer d.mu.Unlock()
 	if d.url != base {
 		d.stop()
-		d.url, d.accounts, d.login = base, nil, nil // keys and the SSH login belong to one server
+		d.forgetServer()
+		d.url, d.accounts = base, nil // keys belong to one server
 	}
 	for i, x := range d.accounts {
 		if x.ID == a.ID {
@@ -441,7 +444,14 @@ func (d *Duplicates) state() M {
 	for _, a := range d.accounts {
 		accounts = append(accounts, M{"id": a.ID, "name": a.Name, "email": a.Email})
 	}
-	return M{"ssh": M{"address": d.sshAddr, "user": d.sshUser, "connected": d.login != nil, "joined": len(d.joined[d.sshAddr])},
+	where, places := "", []string{}
+	if d.place != nil {
+		where = d.place.Label()
+	}
+	for _, p := range d.places {
+		places = append(places, p.Label())
+	}
+	return M{"place": where, "places": places, "ssh": M{"address": d.sshAddr, "user": d.sshUser, "connected": d.login != nil, "joined": len(d.joined[d.sshAddr])},
 		"job": d.job, "reviewed": d.reviewed != "" && d.reviewed == pairLines(mergePairs(d.groups)),
 		"url": d.url, "accounts": accounts, "source": d.source, "running": d.running, "checked": d.checked, "message": d.message, "found": d.groups != nil}
 }
@@ -518,6 +528,10 @@ func (d *Duplicates) markJoined() {
 	}
 }
 
+func (d *Duplicates) forgetServer() {
+	d.login, d.place, d.places, d.job, d.reviewed = nil, nil, nil, nil, ""
+}
+
 // connect checks the SSH login. trust is the host key that the user has just accepted.
 func (s *Server) connect(ctx context.Context, address, user, password, keyFile, trust string) error {
 	l, err := newLogin(address, user, password, keyFile)
@@ -540,7 +554,8 @@ func (s *Server) connect(ctx context.Context, address, user, password, keyFile, 
 	if d.job != nil && d.job.Running {
 		return errors.New("Poczekaj, aż skrypt na serwerze skończy pracę")
 	}
-	d.login, d.sshAddr, d.sshUser, d.job, d.reviewed = l, l.addr, l.user, nil, ""
+	d.forgetServer()
+	d.login, d.sshAddr, d.sshUser = l, l.addr, l.user
 	d.hostKeys[l.addr] = known
 	d.markJoined()
 	return s.saveDuplicates(d)
@@ -557,7 +572,7 @@ func (s *Server) startJob(mode string) error {
 	if d.job != nil && d.job.Running {
 		return errors.New("Skrypt na serwerze jeszcze pracuje")
 	}
-	l, known := d.login, d.hostKeys[d.login.addr]
+	l, known, at := d.login, d.hostKeys[d.login.addr], d.place
 	var pairs []Pair
 	option := ""
 	switch mode {
@@ -568,7 +583,7 @@ func (s *Server) startJob(mode string) error {
 		pairs = mergePairs(d.groups)
 		if mode == "link" {
 			option = "--polacz"
-			if d.reviewed == "" || d.reviewed != pairLines(pairs) {
+			if at == nil || d.reviewed == "" || d.reviewed != pairLines(pairs) {
 				return errors.New("Wybór zmienił się od ostatniego sprawdzenia. Sprawdź pliki jeszcze raz.")
 			}
 		}
@@ -599,8 +614,13 @@ func (s *Server) startJob(mode string) error {
 		ctx := context.Background()
 		run := &scriptRun{}
 		c, err := l.dial(ctx, known)
+		if err == nil && at == nil {
+			if at, err = s.findPlace(ctx, c, pairs); err != nil {
+				c.Close()
+			}
+		}
 		if err == nil {
-			run, err = runScript(ctx, c, script(pairs), option, func(result string) {
+			run, err = runScript(ctx, c, at.command(option), script(pairs), func(result string) {
 				d.mu.Lock()
 				j.Done++
 				j.Counts[result]++
@@ -647,6 +667,40 @@ func (s *Server) startJob(mode string) error {
 	return nil
 }
 
+// findPlace finds out where on the server the script has to run.
+func (s *Server) findPlace(ctx context.Context, c *ssh.Client, pairs []Pair) (*place, error) {
+	paths := []string{}
+	for i := 0; i < len(pairs); i += max(1, len(pairs)/10) {
+		if fullPath(pairs[i].Kept) {
+			paths = append(paths, pairs[i].Kept)
+		}
+	}
+	if len(paths) == 0 {
+		return nil, errors.New("Ten Immich nie podaje pełnych ścieżek plików. Zaktualizuj go do nowszej wersji.")
+	}
+	places, err := findPlaces(ctx, c, paths)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range places {
+		logf("photos found: %s, %d of %d, %d writable", p.Label(), p.found, len(paths), p.writable)
+	}
+	d := s.lockDuplicates()
+	defer d.mu.Unlock()
+	switch len(places) {
+	case 0:
+		return nil, errors.New("Na tym serwerze nie widać zdjęć Immicha: ani bezpośrednio, ani w działających kontenerach Dockera, Podmana i LXC. Sprawdź, czy to właściwy serwer i czy ten użytkownik ma dostęp do kontenerów (jest rootem, należy do grupy docker albo ma sudo bez hasła).")
+	case 1:
+		d.place, d.places = &places[0], nil
+		return d.place, nil
+	}
+	d.places = places
+	return nil, errors.New("Te same ścieżki są w kilku miejscach. Wybierz to, w którym działa Immich.")
+}
+
+// fullPath is false for paths that depend on the server's working folder, as in old Immich versions.
+func fullPath(p string) bool { return strings.HasPrefix(p, "/") }
+
 // withPairs adds pairs to a list, in place of older entries for the same copies.
 func withPairs(list, add []Pair) []Pair {
 	again := map[string]bool{}
@@ -673,6 +727,7 @@ func (s *Server) duplicatesAPI(w http.ResponseWriter, r *http.Request, action st
 		URL, Key, ID, Source, Decision, Mode    string
 		Address, User, Password, KeyFile, Trust string
 		Checksums                               []string
+		Place                                   int
 	}
 	if r.Method == http.MethodPost {
 		if json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&in) != nil {
@@ -734,6 +789,15 @@ func (s *Server) duplicatesAPI(w http.ResponseWriter, r *http.Request, action st
 			return
 		}
 		w.WriteHeader(204)
+	case action == "place" && post:
+		d := s.lockDuplicates()
+		defer d.mu.Unlock()
+		if in.Place < 0 || in.Place >= len(d.places) {
+			fail(w, 400, "Nieprawidłowe dane")
+			return
+		}
+		d.place, d.places, d.job, d.reviewed = &d.places[in.Place], nil, nil, ""
+		w.WriteHeader(204)
 	case action == "disconnect" && post:
 		d := s.lockDuplicates()
 		defer d.mu.Unlock()
@@ -741,7 +805,7 @@ func (s *Server) duplicatesAPI(w http.ResponseWriter, r *http.Request, action st
 			fail(w, 409, "Poczekaj, aż skrypt na serwerze skończy pracę")
 			return
 		}
-		d.login, d.job, d.reviewed = nil, nil, ""
+		d.forgetServer()
 		w.WriteHeader(204)
 	case action == "run" && post:
 		if err := s.startJob(in.Mode); err != nil {
