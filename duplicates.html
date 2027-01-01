@@ -30,12 +30,14 @@
   li { margin-bottom: 8px; }
   .box { margin-top: 16px; padding: 16px; background: var(--bg); border: 1px solid var(--accent); border-radius: 12px; }
   details { margin-top: 16px; }
+  details p { margin: 8px 0 0; }
+  .note { margin: 12px 0 0; font-size: 14px; }
   summary { cursor: pointer; color: var(--accent); }
   details ol { margin-top: 12px; }
   pre { max-height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
   progress { width: 100%; height: 8px; accent-color: var(--accent); }
   #job { margin-top: 16px; }
-  #marked { position: sticky; bottom: 16px; display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; padding: 12px 16px; background: var(--card); border: 1px solid var(--accent); border-radius: 16px; }
+  #next { position: sticky; bottom: 16px; display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; padding: 12px 16px; background: var(--card); border: 1px solid var(--accent); border-radius: 16px; }
   #list { display: grid; gap: 16px; }
   .copies { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
   .copy a { display: block; }
@@ -50,43 +52,60 @@
   </header>
 
   <section>
-    <h2>Połączenie z Immichem</h2>
-    <p>Dodaj po kolei każde konto, które chcesz porównać. Klucz tworzy się w Immichu po zalogowaniu na dane konto: Ustawienia konta, Klucze API. Wystarczą uprawnienia <code>user.read</code>, <code>asset.read</code>, <code>asset.view</code> i <code>album.read</code>. Program pamięta klucze tylko do zamknięcia i nie zapisuje ich na dysku.</p>
+    <h2>Krok 1. Znajdź duplikaty</h2>
+    <p>Potrzebny jest klucz API każdego konta, które chcesz porównać, czyli co najmniej dwa.</p>
     <form id="form">
       <label for="url">Adres serwera</label>
       <input id="url" placeholder="http://192.168.1.10:2283" spellcheck="false" autocomplete="off" required />
+      <details open>
+        <summary>Skąd wziąć klucz API</summary>
+        <ol>
+          <li><a id="keys" target="_blank" rel="noreferrer">Otwórz klucze API w Immichu</a> <span id="keysHint">(najpierw wpisz wyżej adres serwera)</span> i zaloguj się na konto, które chcesz dodać. Ta strona jest też w Immichu pod: Ustawienia konta, Klucze API.</li>
+          <li>Kliknij „Nowy Klucz API” i wpisz dowolną nazwę, na przykład „duplikaty”.</li>
+          <li>Zaznacz uprawnienia <code>user.read</code>, <code>asset.read</code>, <code>asset.view</code> i <code>album.read</code>, a potem kliknij „Utwórz”.</li>
+          <li>Skopiuj klucz, bo Immich pokaże go tylko raz. Wklej go niżej i kliknij „Dodaj konto”.</li>
+          <li>Wyloguj się w Immichu i zrób to samo dla następnego konta.</li>
+        </ol>
+      </details>
       <label for="key">Klucz API konta</label>
       <input id="key" type="password" spellcheck="false" autocomplete="off" required />
       <div class="row"><button id="add">Dodaj konto</button></div>
+      <p class="note">Program pamięta klucze tylko do zamknięcia i nie zapisuje ich na dysku.</p>
     </form>
     <p class="error" id="formError" role="alert" hidden></p>
     <div id="accounts"></div>
     <div class="row">
       <button class="go" id="server" type="button">Szukaj na serwerze</button>
-      <button id="backup" type="button">Szukaj w otwartym backupie</button>
+      <button id="backup" type="button">Tylko obejrzyj duplikaty w backupie</button>
     </div>
+    <p class="note" id="searchHint"></p>
     <p class="error" id="searchError" role="alert" hidden></p>
   </section>
 
   <p id="progress" role="status" hidden></p>
 
   <section id="results" hidden>
-    <h2 id="summary"></h2>
+    <h2>Krok 2. Zaznacz zdjęcia do połączenia</h2>
+    <p id="summary"></p>
     <p id="saving"></p>
     <div class="row" id="filters"></div>
-    <div class="row"><button id="all" type="button">Oznacz wszystkie nierozstrzygnięte do połączenia</button></div>
+    <div class="row"><button id="all" type="button">Zaznacz wszystkie do połączenia</button></div>
   </section>
 
   <div id="list"></div>
   <button id="more" type="button" hidden>Pokaż więcej</button>
 
   <section id="finish" hidden>
-    <h2>Łączenie plików na serwerze</h2>
+    <h2>Krok 3. Połącz pliki na serwerze</h2>
     <p>Każde konto zachowa swoje zdjęcie, albumy i ulubione, ale dane będą na dysku tylko raz. Usunięcie zdjęcia na jednym koncie nie zabierze go drugiemu.</p>
-    <p id="needServer">Teraz widzisz wyniki z backupu. Żeby zmieniać coś na serwerze, najpierw kliknij „Szukaj na serwerze”. Twoje wybory zostaną.</p>
+    <div class="box" id="needServer">
+      <p><strong>To jest podgląd z backupu.</strong> Żeby połączyć pliki na serwerze, program musi najpierw wyszukać je właśnie tam. Twoje zaznaczenia zostaną.</p>
+      <p id="needText"></p>
+      <div class="row"><button class="go" id="needGo" type="button"></button></div>
+    </div>
     <div id="remote">
       <form id="ssh">
-        <p>Immich nie umie łączyć plików między kontami, więc program robi to na dysku serwera przez SSH. Podaj serwer, na którym działa Immich. Program sam znajdzie zdjęcia: bezpośrednio na nim, w kontenerze Dockera albo Podmana, a po połączeniu z Proxmoxem także w kontenerze LXC. Użytkownik musi mieć prawo zapisu w folderze zdjęć, a przy kontenerach dostęp do nich. Hasła program nie zapisuje.</p>
+        <p>Zaloguj się przez SSH na serwer, na którym działa Immich. Jeśli masz Proxmoxa, podaj adres i użytkownika Proxmoxa. Kontener ze zdjęciami program znajdzie sam, także w Dockerze i Podmanie.</p>
         <label for="address">Adres SSH</label>
         <input id="address" placeholder="192.168.1.10" spellcheck="false" autocomplete="off" required />
         <label for="user">Użytkownik</label>
@@ -98,6 +117,10 @@
           <label for="keyFile">Plik z kluczem na tym komputerze</label>
           <input id="keyFile" placeholder="C:\Users\ja\.ssh\id_ed25519" spellcheck="false" autocomplete="off" />
           <p>Jeśli klucz ma hasło, wpisz je w polu Hasło.</p>
+        </details>
+        <details>
+          <summary>Po co SSH i jaki użytkownik wystarczy</summary>
+          <p>Immich nie umie łączyć plików między kontami, więc program robi to na dysku serwera. Użytkownik musi mieć prawo zapisu w folderze zdjęć, a jeśli Immich jest w kontenerze, dostęp do kontenerów: root, członek grupy docker albo użytkownik z sudo bez hasła. Hasła program nie zapisuje.</p>
         </details>
         <div class="row"><button class="go" id="connect">Połącz się z serwerem</button></div>
       </form>
@@ -139,7 +162,7 @@
       <p>Jeśli Immich działa w Dockerze, uruchom skrypt w jego kontenerze, bo tylko tam ścieżki plików się zgadzają.</p>
     </details>
   </section>
-  <div id="marked" hidden><span></span><button class="go" type="button">Przejdź do łączenia</button></div>
+  <div id="next" role="status" hidden><span><strong>Co teraz? </strong><span id="nextText"></span></span><button class="go" id="nextGo" type="button"></button></div>
 </main>
 <script>
   try { new SharedWorker("/_viewer/alive.js"); } catch { new EventSource("/_viewer/alive"); }
@@ -174,7 +197,9 @@
       remove.onclick = async () => { await call("remove", { id: a.id }).catch((e) => error("searchError", e)); refresh(); };
       return el("div", { className: "account" }, el("span", {}, a.name, el("small", { textContent: a.email })), remove);
     }));
+    keysLink();
     $("server").disabled = s.running || s.accounts.length < 2;
+    $("searchHint").textContent = s.accounts.length < 2 ? "Szukanie na serwerze odblokuje się po dodaniu dwóch kont. Podgląd backupu działa bez kluczy, ale nie pozwala niczego połączyć." : "";
     $("backup").disabled = s.running || !s.backup;
     $("progress").hidden = !s.running;
     $("progress").textContent = "Szukam duplikatów… Sprawdzone zdjęcia i filmy: " + number(s.checked);
@@ -240,9 +265,42 @@
     $("all").hidden = !by("").length;
     $("list").replaceChildren(...shown.slice(0, limit).map(card));
     $("more").hidden = shown.length <= limit;
-    $("marked").hidden = !merge.length;
-    $("marked").firstChild.textContent = "Zaznaczone do połączenia: " + number(merge.length) + ". Na serwerze te pliki są jeszcze osobno.";
     renderServer(merge);
+    renderNext(merge);
+  }
+
+  const go = (id, focus) => () => {
+    $(id).scrollIntoView({ behavior: "smooth", block: focus ? "center" : "start" });
+    if (focus) $(id).focus({ preventScroll: true });
+  };
+  // the one thing to do now: [text, button, action]
+  function next(merge) {
+    const { ssh, job } = state, n = state.accounts.length;
+    const find = n >= 2 ? ["Konta są dodane. Wyszukaj duplikaty na serwerze.", "Szukaj na serwerze", () => search("server")]
+      : [(n ? "Masz dodane jedno konto. Dodaj klucz API drugiego." : "Wpisz w kroku 1 adres Immicha i dodaj klucze API co najmniej dwóch kont."), n ? "Dodaj drugie konto" : "Dodaj konta", go(state.url || $("url").value ? "key" : "url", true)];
+    if (state.running || job?.running) return null;
+    if (state.source !== "server") return find;
+    if (!groups.length) return null;
+    if (!merge.length) return groups.some((g) => !kind(g)) ? ["Przejrzyj pary i zaznacz te, które chcesz połączyć. Na próbę wystarczą dwie.", "Pokaż pary", () => { filter = ""; render(); go("results")(); }] : null;
+    const marked = "Zaznaczone: " + number(merge.length) + ", na serwerze jeszcze osobno. ";
+    if (!ssh.connected) return [marked + "Połącz się z serwerem przez SSH.", "Wpisz dane SSH", $("trust").hidden ? go("address", true) : go("trust")];
+    if (state.places.length) return ["Wybierz, w którym miejscu działa Immich.", "Pokaż", go("places")];
+    if (!state.reviewed) return [marked + "Sprawdź pliki. To jeszcze niczego nie zmieni.", "Sprawdź pliki", () => { go("finish")(); run("check"); }];
+    return ["Pliki są sprawdzone. Zrób świeży backup i połącz je.", "Połącz pliki", () => { $("link").onclick(); go("confirm")(); }];
+  }
+  function renderNext(merge) {
+    const x = next(merge);
+    $("next").hidden = !x;
+    if (!x) return;
+    [$("nextText").textContent, $("nextGo").textContent, $("nextGo").onclick] = x;
+    if (state.source === "backup") [$("needText").textContent, $("needGo").textContent, $("needGo").onclick] = x;
+  }
+  function keysLink() {
+    let u;
+    try { u = new URL(/:\/\//.test($("url").value) ? $("url").value.trim() : "http://" + $("url").value.trim()); } catch {}
+    const ok = u && /^https?:$/.test(u.protocol);
+    if (ok) $("keys").href = u.origin + "/user-settings?isOpen=api-keys"; else $("keys").removeAttribute("href");
+    $("keysHint").hidden = ok;
   }
 
   const jobNames = { check: "Sprawdzanie plików", link: "Łączenie plików", undo: "Rozdzielanie plików" };
@@ -253,7 +311,7 @@
     $("remote").hidden = !server && !ssh.joined && !ssh.connected;
     $("ssh").hidden = ssh.connected || !$("trust").hidden;
     $("steps").hidden = !ssh.connected;
-    $("connected").textContent = "Połączono: " + ssh.user + " na " + ssh.address + ". " + (state.place ? "Zdjęcia: " + state.place + "." : "Zacznij od sprawdzenia, potem połącz pliki.");
+    $("connected").textContent = "Połączono: " + ssh.user + " na " + ssh.address + ". " + (state.place ? "Zdjęcia: " + state.place + "." : "Teraz kliknij „Sprawdź pliki”.");
     $("places").hidden = !state.places.length;
     $("places").replaceChildren(el("p", { textContent: "W którym miejscu działa Immich?" }), el("div", { className: "row" }, ...state.places.map((name, i) => {
       const b = el("button", { type: "button", textContent: name });
@@ -347,10 +405,7 @@
   $("undo").onclick = () => ask("undo", "Program zrobi z powrotem osobne kopie na serwerze. Potrzebne będzie na nie miejsce na dysku. Cofnąć?");
   $("no").onclick = () => ($("confirm").hidden = true);
   $("otherServer").onclick = async () => { try { await call("disconnect", {}); await refresh(); } catch (e) { error("sshError", e); } };
-  // out of the way once the section it leads to is on the screen
-  new IntersectionObserver(([e]) => ($("marked").style.visibility = e.isIntersecting ? "hidden" : ""), { rootMargin: "0px 0px -120px" }).observe($("finish"));
-  $("marked").lastChild.onclick = () => $("finish").scrollIntoView({ behavior: "smooth" });
-  $("url").oninput = () => (typed = true);
+  $("url").oninput = () => { typed = true; keysLink(); };
   $("server").onclick = () => search("server");
   $("backup").onclick = () => search("backup");
   $("all").onclick = () => decide(groups.filter((g) => !kind(g)), "merge");
