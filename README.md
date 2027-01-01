@@ -1,6 +1,6 @@
 # Backup Viewer for Immich
 
-Shows an [Immich](https://immich.app) backup (photo folders + database dump) in Immich's original interface. A single `.exe` file, no server, Docker or Postgres needed.
+Shows an [Immich](https://immich.app) backup (photo folders + database dump) in Immich's original interface. A single `.exe` file, no server, Docker or Postgres needed. It can also find photos that several accounts store twice, in the backup or on a running Immich server.
 
 ## Usage
 
@@ -31,6 +31,29 @@ Windows may warn about an unknown publisher, because the file is not signed: “
 
 The paths can also be set in `BackupViewer-data\config.json` (relative to the exe): `{"dump": "backups\\file.sql.gz", "media": "."}`
 
+## Duplicates between accounts
+
+Immich looks for duplicates within one account only. The “Duplikaty” (Duplicates) button in the sidebar finds identical files that more than one account has:
+
+1. Enter the address of your Immich server and add an API key for each account (permissions `user.read`, `asset.read`, `asset.view`, `album.read`), then search. Or search the open backup, which needs no server.
+2. Look through the pairs and mark each one “Połącz” (Join) or “Pomiń” (Skip).
+3. Download the script, copy it to the server and run it there as root, or inside the Immich container if you use Docker:
+
+   ```
+   sh polacz-duplikaty.sh            # compares the files and reports, changes nothing
+   sh polacz-duplikaty.sh --polacz   # joins them
+   sh polacz-duplikaty.sh --cofnij   # splits them into separate copies again
+   ```
+
+The script turns the identical files into hard links: each account keeps its photo, albums and favorites, but the data is on the disk once. Deleting the photo in one account leaves it in the other. Immich's database is not touched.
+
+- Make a fresh backup first. Immich does not officially support this; it works because Immich never rewrites an original file in place.
+- Both files have to be on the same file system and have the same owner and permissions. The script compares them byte by byte and skips those that differ.
+- Joined files share one modification date. Immich uses it only for photos without a date of their own.
+- Thumbnails, photos in the locked folder, the trash, external libraries and the video part of live photos are left alone.
+- A backup that copies file by file stores the joined files separately, so it does not get smaller.
+- The program only reads from the server. It keeps API keys in memory until it is closed; the address and your decisions are saved in `BackupViewer-data\duplicates.json`.
+
 ## Building
 
 Needed: Go 1.26+, Node 24+, pnpm, git and bash (Git Bash on Windows).
@@ -49,6 +72,8 @@ For working on the code: `go run . -dir /path/to/backup -no-window` prints the a
 | `library.go` | builds the library and the index from them, knows the table names of older Immich versions |
 | `paths.go` | looks for the backup and turns server paths into files on the drive |
 | `api.go`, `media.go` | answer the web app the way the Immich server does, read only |
+| `duplicates.go`, `duplicates.html` | the duplicates page: reads from the server or the backup, saves decisions |
+| `link-duplicates.sh` | template of the script that joins the files on the server |
 | `main.go`, `window_*.go`, `start.html` | the program, its window and the start page |
 | `web/patch.mjs` | changes to the Immich web app |
 
