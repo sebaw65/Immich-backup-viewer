@@ -1,10 +1,10 @@
 # Backup Viewer for Immich
 
-Ogląda backup [Immicha](https://immich.app) (foldery ze zdjęciami + zrzut bazy) w oryginalnym interfejsie Immicha. Jeden plik `.exe`, bez serwera, Dockera i Postgresa.
+Shows an [Immich](https://immich.app) backup (photo folders + database dump) in Immich's original interface. A single `.exe` file, no server, Docker or Postgres needed.
 
-## Użycie
+## Usage
 
-1. Połóż `BackupViewer.exe` obok backupu, na przykład:
+1. Put `BackupViewer.exe` next to the backup, for example:
 
    ```
    E:\backup\
@@ -13,47 +13,49 @@ Ogląda backup [Immicha](https://immich.app) (foldery ze zdjęciami + zrzut bazy
      backups\immich-db-backup-….sql.gz
    ```
 
-2. Uruchom go. Program sam znajdzie najnowszy zrzut i folder ze zdjęciami. Jeśli mu się nie uda, zapyta o ścieżki. Inny backup wybierzesz później w menu konta: „Zmień użytkownika” → „Otwórz inny backup”.
+2. Run it. The program finds the newest dump and the photo folder by itself. If it cannot, it asks for the paths. To choose another backup later, use the account menu: “Zmień użytkownika” (Change user) → “Otwórz inny backup” (Open another backup).
 
-Windows może ostrzec przed nieznanym wydawcą, bo plik nie jest podpisany: „Więcej informacji” → „Uruchom mimo to”.
+The program's own texts are in Polish for now.
 
-## Co warto wiedzieć
+Windows may warn about an unknown publisher, because the file is not signed: “More info” → “Run anyway”.
 
-- Zdjęcia i zrzut są otwierane tylko do odczytu. Program zapisuje wyłącznie w folderze `BackupViewer-data` obok exe (indeks, brakujące miniatury, profil okna, `log.txt`). Można go usunąć, powstanie od nowa.
-- Obok zrzutu potrzebne są pliki. Bez `thumbs` miniatury zdjęć powstają z oryginałów (JPEG, PNG, WebP, HEIC, TIFF), a filmy i RAW-y zostają bez miniatur.
-- Nie ma logowania: kto ma dysk, ten obejrzy zdjęcia. Folder zablokowany pyta o PIN z Immicha, ale same pliki na dysku nie są zaszyfrowane.
-- Zdjęcia z bibliotek zewnętrznych (external libraries) widać tylko wtedy, gdy ich foldery też leżą w backupie.
-- Nie działa wyszukiwanie po treści zdjęcia. Mapa pobiera kafelki z internetu (`tiles.immich.cloud`).
-- Zrzut musi być zwykłym SQL (`.sql` lub `.sql.gz`), taki robi Immich.
-- Okno to Edge albo Chrome w trybie aplikacji. Program kończy się kilkanaście sekund po jego zamknięciu.
+## Good to know
 
-Ścieżki można też wpisać w `BackupViewer-data\config.json` (względem exe): `{"dump": "backups\\plik.sql.gz", "media": "."}`
+- Photos and the dump are only ever opened for reading. The program writes only to the `BackupViewer-data` folder next to the exe (index, missing thumbnails, window profile, `log.txt`). You can delete that folder; it will be created again.
+- The dump alone is not enough, the files are needed too. Without `thumbs`, photo thumbnails are made from the originals (JPEG, PNG, WebP, HEIC, TIFF), while videos and RAW files have no thumbnails.
+- There is no login: whoever has the drive can see the photos. The locked folder asks for the PIN from Immich, but the files on the drive are not encrypted.
+- Photos from external libraries are visible only if their folders are in the backup too.
+- Searching by what is in a photo does not work. The map downloads its tiles from the internet (`tiles.immich.cloud`).
+- The dump has to be plain SQL (`.sql` or `.sql.gz`), which is what Immich makes.
+- The window is Edge or Chrome in app mode. The program ends 10 to 20 seconds after the window is closed.
 
-## Budowanie
+The paths can also be set in `BackupViewer-data\config.json` (relative to the exe): `{"dump": "backups\\file.sql.gz", "media": "."}`
 
-Potrzebne: Go 1.26+, Node 24+, pnpm, git i bash (na Windowsie Git Bash).
+## Building
+
+Needed: Go 1.26+, Node 24+, pnpm, git and bash (Git Bash on Windows).
 
 ```bash
-./web/build.sh   # pobiera Immicha v4.0.1, robi z frontu wersję tylko do odczytu, zapisuje w web/dist
+./web/build.sh   # downloads Immich v4.0.1, makes its web app read-only, writes it to web/dist
 go test .
 GOOS=windows GOARCH=amd64 go build -tags nodynamic -trimpath -ldflags "-s -w -H windowsgui" -o BackupViewer.exe .
 ```
 
-Do pracy nad kodem: `go run . -dir /ścieżka/do/backupu -no-window` wypisuje adres zamiast otwierać okno.
+For working on the code: `go run . -dir /path/to/backup -no-window` prints the address instead of opening a window.
 
-| Plik | Co robi |
+| File | What it does |
 | --- | --- |
-| `dump.go` | czyta tabele ze zrzutu `pg_dump` |
-| `library.go` | składa z nich bibliotekę i indeks, zna nazwy tabel ze starszych wersji Immicha |
-| `paths.go` | szuka backupu i zamienia ścieżki z serwera na pliki na dysku |
-| `api.go`, `media.go` | odpowiadają frontowi tak jak serwer Immicha, tylko do odczytu |
-| `main.go`, `window_*.go`, `start.html` | program, okno i strona startowa |
-| `web/patch.mjs` | zmiany we froncie Immicha |
+| `dump.go` | reads the tables from a `pg_dump` dump |
+| `library.go` | builds the library and the index from them, knows the table names of older Immich versions |
+| `paths.go` | looks for the backup and turns server paths into files on the drive |
+| `api.go`, `media.go` | answer the web app the way the Immich server does, read only |
+| `main.go`, `window_*.go`, `start.html` | the program, its window and the start page |
+| `web/patch.mjs` | changes to the Immich web app |
 
-## Licencja
+## License
 
-[AGPL-3.0](LICENSE). Każdy może używać programu za darmo, prywatnie i komercyjnie, a także go zmieniać i rozpowszechniać. Kto przekazuje program dalej, także zmieniony, musi zachować tę samą licencję i udostępnić kod źródłowy.
+[AGPL-3.0](LICENSE). Anyone may use the program for free, privately and commercially, and may also change and distribute it. Whoever passes the program on, changed or not, has to keep the same license and make the source code available.
 
-Interfejs to zmieniona wersja interfejsu [Immicha 4.0.1](https://github.com/immich-app/immich/tree/v4.0.1) (AGPL-3.0). Dekoder HEIC zawiera [imazen/heic](https://github.com/imazen/heic) (AGPL-3.0). Licencje pozostałych bibliotek pokazuje program pod linkiem „Licencje i kod źródłowy”. Komponent FUTO Backups jest usuwany podczas budowania, bo ma inną licencję.
+The interface is a modified version of the [Immich 4.0.1](https://github.com/immich-app/immich/tree/v4.0.1) interface (AGPL-3.0). The HEIC decoder contains [imazen/heic](https://github.com/imazen/heic) (AGPL-3.0). The program shows the licenses of the other libraries under the link “Licencje i kod źródłowy” (Licenses and source code). The FUTO Backups component is removed during the build, because it has a different license.
 
-Projekt nie jest powiązany z zespołem Immicha ani z FUTO. Nazwa Immich mówi tylko, z czym program działa. Własna ikona leży w `web/brand`; po jej zmianie trzeba odświeżyć zasoby exe: `go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64`.
+The project is not affiliated with the Immich team or FUTO. The name Immich only says what the program works with. The program's own icon is in `web/brand`; after changing it, refresh the exe resources: `go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64`.
