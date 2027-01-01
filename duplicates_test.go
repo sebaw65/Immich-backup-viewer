@@ -225,11 +225,11 @@ func TestLinkScript(t *testing.T) {
 	os.Chmod(q, 0o600)
 	skip := group(f, g)
 	skip.Decision = "skip"
-	text, n := script([]*Group{group(a, b, c), group(d, e), skip, group(p, q), group(a, filepath.Join(dir, "missing")), group("upload/x", "upload/y")})
-	if n != 6 {
-		t.Error("pairs:", n)
+	pairs := mergePairs([]*Group{group(a, b, c), group(d, e), skip, group(p, q), group(a, filepath.Join(dir, "missing")), group("upload/x", "upload/y")})
+	if len(pairs) != 6 {
+		t.Error("pairs:", pairs)
 	}
-	sh := file("polacz.sh", text)
+	sh := file("polacz.sh", script(pairs))
 	run := func(problems bool, want string, args ...string) {
 		t.Helper()
 		cmd := exec.Command("sh", append([]string{sh}, args...)...)

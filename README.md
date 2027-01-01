@@ -36,23 +36,26 @@ The paths can also be set in `BackupViewer-data\config.json` (relative to the ex
 Immich looks for duplicates within one account only. The “Duplikaty” (Duplicates) button in the sidebar finds identical files that more than one account has:
 
 1. Enter the address of your Immich server and add an API key for each account (permissions `user.read`, `asset.read`, `asset.view`, `album.read`), then search. Or search the open backup, which needs no server.
-2. Look through the pairs and mark each one “Połącz” (Join) or “Pomiń” (Skip).
-3. Download the script, copy it to the server and run it there as root, or inside the Immich container if you use Docker:
+2. Look through the pairs and mark each one “Zaznacz do połączenia” (Mark for joining) or “Pomiń” (Skip). This changes nothing yet.
+3. Connect to the server over SSH, with a password or a private key. Log in to the system that Immich runs in, as a user who can write to the photo folder (for example `immich`). Check the files first, then join them. “Cofnij połączenie” (Undo) splits them into separate copies again.
 
-   ```
-   sh polacz-duplikaty.sh            # compares the files and reports, changes nothing
-   sh polacz-duplikaty.sh --polacz   # joins them
-   sh polacz-duplikaty.sh --cofnij   # splits them into separate copies again
-   ```
+Joining turns the identical files into hard links: each account keeps its photo, albums and favorites, but the data is on the disk once. Deleting the photo in one account leaves it in the other. Immich's database is not touched.
 
-The script turns the identical files into hard links: each account keeps its photo, albums and favorites, but the data is on the disk once. Deleting the photo in one account leaves it in the other. Immich's database is not touched.
+Without SSH, for example when Immich runs in Docker, download the script from the same page and run it yourself on the server, or inside the Immich container:
+
+```
+sh polacz-duplikaty.sh            # compares the files and reports, changes nothing
+sh polacz-duplikaty.sh --polacz   # joins them
+sh polacz-duplikaty.sh --cofnij   # splits them into separate copies again
+```
 
 - Make a fresh backup first. Immich does not officially support this; it works because Immich never rewrites an original file in place.
 - Both files have to be on the same file system and have the same owner and permissions. The script compares them byte by byte and skips those that differ.
 - Joined files share one modification date. Immich uses it only for photos without a date of their own.
 - Thumbnails, photos in the locked folder, the trash, external libraries and the video part of live photos are left alone.
 - A backup that copies file by file stores the joined files separately, so it does not get smaller.
-- The program only reads from the server. It keeps API keys in memory until it is closed; the address and your decisions are saved in `BackupViewer-data\duplicates.json`.
+- The server changes only when you confirm joining or undoing. Searching and checking only read.
+- API keys and the SSH password stay in memory until the program is closed. `BackupViewer-data\duplicates.json` keeps the addresses, the SSH user name, the server's public key, your decisions and the list of joined files. On the first connection, compare the fingerprint of the server's key; the program refuses to log in if the key changes later.
 
 ## Building
 
@@ -73,7 +76,7 @@ For working on the code: `go run . -dir /path/to/backup -no-window` prints the a
 | `paths.go` | looks for the backup and turns server paths into files on the drive |
 | `api.go`, `media.go` | answer the web app the way the Immich server does, read only |
 | `duplicates.go`, `duplicates.html` | the duplicates page: reads from the server or the backup, saves decisions |
-| `link-duplicates.sh` | template of the script that joins the files on the server |
+| `ssh.go`, `link-duplicates.sh` | the script that joins the files on the server, and running it over SSH |
 | `main.go`, `window_*.go`, `start.html` | the program, its window and the start page |
 | `web/patch.mjs` | changes to the Immich web app |
 

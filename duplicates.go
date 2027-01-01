@@ -18,11 +18,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // The duplicates page looks for identical files that are stored once for each of several accounts,
-// either on a running Immich server or in the open backup. The program itself changes nothing in
-// either: it only writes a script, which the user runs on the server.
+// either on a running Immich server or in the open backup. The backup is never changed. On the
+// server, a shell script joins the chosen files; the user runs it, or the program does over SSH.
 
 //go:embed duplicates.html
 var duplicatesPage string
@@ -51,6 +53,14 @@ type Group struct {
 	Checksum string `json:"checksum"`
 	Copies   []Copy `json:"copies"`
 	Decision string `json:"decision"` // "merge", "skip" or "" while undecided
+	Joined   bool   `json:"joined"`   // all copies lead to the same data already
+}
+
+// Pair holds the paths of two identical files on the server.
+type Pair struct {
+	Kept string `json:"kept"`
+	Copy string `json:"copy"`
+	Done bool   `json:"done"` // false when the connection broke before the result was known
 }
 
 // Duplicates is the state of the page. API keys stay in memory and are never written to the disk.
@@ -68,12 +78,35 @@ type Duplicates struct {
 	checked   int
 	message   string
 	cancel    context.CancelFunc
+
+	sshAddr, sshUser string
+	login            *sshLogin         // nil while not connected
+	hostKeys         map[string]string // SSH address -> key that the user has accepted
+	joined           map[string][]Pair // SSH address -> what the program joined there
+	job              *job
+	reviewed         string // the pairs that the last check has looked at; only these can be joined
+}
+
+// job is the script at work on the server, or the result of its last run.
+type job struct {
+	Mode    string         `json:"mode"` // "check", "link" or "undo"
+	Running bool           `json:"running"`
+	Total   int            `json:"total"`
+	Done    int            `json:"done"`
+	Counts  map[string]int `json:"counts"`
+	Bytes   int64          `json:"bytes"`
+	Notes   []string       `json:"notes"`
+	Message string         `json:"message"`
 }
 
 // what is kept between runs
 type savedDuplicates struct {
 	URL       string            `json:"url"`
 	Decisions map[string]string `json:"decisions"`
+	SSH       string            `json:"ssh,omitempty"`
+	SSHUser   string            `json:"sshUser,omitempty"`
+	HostKeys  map[string]string `json:"hostKeys,omitempty"`
+	Joined    map[string][]Pair `json:"joined,omitempty"`
 }
 
 func (s *Server) duplicatesPath() string { return filepath.Join(s.dataDir, "duplicates.json") }
@@ -91,15 +124,22 @@ func (s *Server) lockDuplicates() *Duplicates {
 			}
 		}
 		d.url, d.decisions = f.URL, f.Decisions
+		d.sshAddr, d.sshUser, d.hostKeys, d.joined = f.SSH, f.SSHUser, f.HostKeys, f.Joined
 		if d.decisions == nil {
 			d.decisions = map[string]string{}
+		}
+		if d.hostKeys == nil {
+			d.hostKeys = map[string]string{}
+		}
+		if d.joined == nil {
+			d.joined = map[string][]Pair{}
 		}
 	}
 	return d
 }
 
 func (s *Server) saveDuplicates(d *Duplicates) error {
-	b, _ := json.MarshalIndent(savedDuplicates{d.url, d.decisions}, "", "  ")
+	b, _ := json.MarshalIndent(savedDuplicates{d.url, d.decisions, d.sshAddr, d.sshUser, d.hostKeys, d.joined}, "", "  ")
 	tmp := s.duplicatesPath() + ".tmp"
 	err := os.WriteFile(tmp, b, 0o644)
 	if err == nil {
@@ -343,6 +383,7 @@ func (s *Server) searchDuplicates(source string) error {
 				d.copies[c.ID] = c
 			}
 		}
+		d.markJoined()
 		logf("duplicates: %d groups from the %s", len(groups), source)
 	}()
 	return nil
@@ -382,7 +423,7 @@ func (s *Server) addAccount(ctx context.Context, address, key string) error {
 	defer d.mu.Unlock()
 	if d.url != base {
 		d.stop()
-		d.url, d.accounts = base, nil // keys belong to one server
+		d.url, d.accounts, d.login = base, nil, nil // keys and the SSH login belong to one server
 	}
 	for i, x := range d.accounts {
 		if x.ID == a.ID {
@@ -400,7 +441,9 @@ func (d *Duplicates) state() M {
 	for _, a := range d.accounts {
 		accounts = append(accounts, M{"id": a.ID, "name": a.Name, "email": a.Email})
 	}
-	return M{"url": d.url, "accounts": accounts, "source": d.source, "running": d.running, "checked": d.checked, "message": d.message, "found": d.groups != nil}
+	return M{"ssh": M{"address": d.sshAddr, "user": d.sshUser, "connected": d.login != nil, "joined": len(d.joined[d.sshAddr])},
+		"job": d.job, "reviewed": d.reviewed != "" && d.reviewed == pairLines(mergePairs(d.groups)),
+		"url": d.url, "accounts": accounts, "source": d.source, "running": d.running, "checked": d.checked, "message": d.message, "found": d.groups != nil}
 }
 
 // albums names the albums that hold a copy.
@@ -427,39 +470,209 @@ func (d *Duplicates) albums(ctx context.Context, base string, v *View, c Copy) (
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// script returns the shell script that joins the groups marked "merge", and how many copies it is about.
-func script(groups []*Group) (string, int) {
-	var b strings.Builder
-	n := 0
+// mergePairs lists the files of the groups marked "merge" that are not joined yet.
+func mergePairs(groups []*Group) []Pair {
+	pairs := []Pair{}
 	for _, g := range groups {
-		if g.Decision != "merge" {
+		if g.Decision != "merge" || g.Joined {
 			continue
 		}
 		for _, c := range g.Copies[1:] {
-			if kept := g.Copies[0].Path; fullPath(kept) && fullPath(c.Path) {
-				fmt.Fprintf(&b, "pair %s %s\n", shellQuote(kept), shellQuote(c.Path))
-			} else {
-				fmt.Fprintf(&b, "problem 'nieznany folder pliku' %s\n", shellQuote(c.Path))
-			}
-			n++
+			pairs = append(pairs, Pair{Kept: g.Copies[0].Path, Copy: c.Path})
 		}
 	}
-	// git on Windows may have changed the line ends, which sh does not accept
-	text := strings.ReplaceAll(linkScript, "\r\n", "\n")
-	return strings.Replace(text, "#PAIRS#\n", b.String(), 1), n
+	return pairs
 }
 
-// fullPath is false for paths that depend on the server's working folder, as in old Immich versions.
-func fullPath(p string) bool {
-	return strings.HasPrefix(p, "/") && !strings.Contains(p+"/", "/../")
+func pairLines(pairs []Pair) string {
+	var b strings.Builder
+	for _, p := range pairs {
+		fmt.Fprintf(&b, "pair %s %s\n", shellQuote(p.Kept), shellQuote(p.Copy))
+	}
+	return b.String()
+}
+
+// script returns the shell script for these pairs.
+func script(pairs []Pair) string {
+	// git on Windows may have changed the line ends, which sh does not accept
+	text := strings.ReplaceAll(linkScript, "\r\n", "\n")
+	return strings.Replace(text, "#PAIRS#\n", pairLines(pairs), 1)
+}
+
+// markJoined sets Group.Joined from what the program has joined on the server.
+func (d *Duplicates) markJoined() {
+	done := map[string]bool{}
+	for _, p := range d.joined[d.sshAddr] {
+		if p.Done {
+			done[p.Copy] = true
+		}
+	}
+	for _, g := range d.groups {
+		n := 0
+		for _, c := range g.Copies {
+			if done[c.Path] {
+				n++
+			}
+		}
+		g.Joined = d.source == "server" && n >= len(g.Copies)-1
+	}
+}
+
+// connect checks the SSH login. trust is the host key that the user has just accepted.
+func (s *Server) connect(ctx context.Context, address, user, password, keyFile, trust string) error {
+	l, err := newLogin(address, user, password, keyFile)
+	if err != nil {
+		return err
+	}
+	d := s.lockDuplicates()
+	known := d.hostKeys[l.addr]
+	d.mu.Unlock()
+	if known == "" {
+		known = trust
+	}
+	c, err := l.dial(ctx, known)
+	if err != nil {
+		return err
+	}
+	c.Close()
+	d = s.lockDuplicates()
+	defer d.mu.Unlock()
+	if d.job != nil && d.job.Running {
+		return errors.New("Poczekaj, aż skrypt na serwerze skończy pracę")
+	}
+	d.login, d.sshAddr, d.sshUser, d.job, d.reviewed = l, l.addr, l.user, nil, ""
+	d.hostKeys[l.addr] = known
+	d.markJoined()
+	return s.saveDuplicates(d)
+}
+
+// startJob runs the script on the server: "check" changes nothing, "link" joins exactly the pairs
+// that were checked before, "undo" splits what the program has joined.
+func (s *Server) startJob(mode string) error {
+	d := s.lockDuplicates()
+	defer d.mu.Unlock()
+	if d.login == nil {
+		return errors.New("Najpierw połącz się z serwerem przez SSH")
+	}
+	if d.job != nil && d.job.Running {
+		return errors.New("Skrypt na serwerze jeszcze pracuje")
+	}
+	l, known := d.login, d.hostKeys[d.login.addr]
+	var pairs []Pair
+	option := ""
+	switch mode {
+	case "check", "link":
+		if d.source != "server" || d.running {
+			return errors.New("Najpierw wyszukaj duplikaty na serwerze. Backup może być starszy niż to, co jest na nim teraz.")
+		}
+		pairs = mergePairs(d.groups)
+		if mode == "link" {
+			option = "--polacz"
+			if d.reviewed == "" || d.reviewed != pairLines(pairs) {
+				return errors.New("Wybór zmienił się od ostatniego sprawdzenia. Sprawdź pliki jeszcze raz.")
+			}
+		}
+	case "undo":
+		option = "--cofnij"
+		pairs = append(pairs, d.joined[l.addr]...)
+	default:
+		return errors.New("Nieprawidłowe dane")
+	}
+	if len(pairs) == 0 {
+		return errors.New("Żadna para nie jest do tego oznaczona")
+	}
+	if mode == "link" {
+		// saved first, so that undo knows them even if the program or the connection breaks
+		old := d.joined[l.addr]
+		d.joined[l.addr] = withPairs(old, pairs)
+		if s.saveDuplicates(d) != nil {
+			d.joined[l.addr] = old
+			return errors.New("Nie udało się zapisać listy plików do cofnięcia, więc nic nie zostało zmienione. Sprawdź miejsce na dysku.")
+		}
+	}
+	d.reviewed = ""
+	j := &job{Mode: mode, Running: true, Total: len(pairs), Counts: map[string]int{}, Notes: []string{}}
+	d.job = j
+	s.active.Add(1) // the program stays open until the script ends, even without its window
+	go func() {
+		defer s.active.Add(-1)
+		ctx := context.Background()
+		run := &scriptRun{}
+		c, err := l.dial(ctx, known)
+		if err == nil {
+			run, err = runScript(ctx, c, script(pairs), option, func(result string) {
+				d.mu.Lock()
+				j.Done++
+				j.Counts[result]++
+				d.mu.Unlock()
+			})
+			c.Close()
+			if run == nil {
+				run = &scriptRun{}
+			}
+		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		j.Running, j.Bytes, j.Notes = false, run.bytes, append(j.Notes, run.notes...)
+		if err != nil {
+			j.Message = err.Error()
+		}
+		results := run.results[:min(len(run.results), len(pairs))]
+		switch mode {
+		case "check":
+			if err == nil && j.Counts["ready"]+j.Counts["already"] > 0 {
+				d.reviewed = pairLines(pairs)
+			}
+		case "link":
+			done, failed := []Pair{}, map[string]bool{}
+			for i, r := range results {
+				if p := pairs[i]; r == "problem" {
+					failed[p.Copy] = true
+				} else {
+					done = append(done, Pair{p.Kept, p.Copy, true})
+				}
+			}
+			d.joined[l.addr] = withPairs(withoutPairs(d.joined[l.addr], failed), done)
+		case "undo":
+			split := map[string]bool{}
+			for i, r := range results {
+				split[pairs[i].Copy] = r != "problem"
+			}
+			d.joined[l.addr] = withoutPairs(d.joined[l.addr], split)
+		}
+		d.markJoined()
+		s.saveDuplicates(d)
+		logf("duplicates: %s on the server: %v of %d", mode, j.Counts, j.Total)
+	}()
+	return nil
+}
+
+// withPairs adds pairs to a list, in place of older entries for the same copies.
+func withPairs(list, add []Pair) []Pair {
+	again := map[string]bool{}
+	for _, p := range add {
+		again[p.Copy] = true
+	}
+	return append(withoutPairs(list, again), add...)
+}
+
+func withoutPairs(list []Pair, copies map[string]bool) []Pair {
+	out := []Pair{}
+	for _, p := range list {
+		if !copies[p.Copy] {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // duplicatesAPI answers the page under /_viewer/duplicates/
 func (s *Server) duplicatesAPI(w http.ResponseWriter, r *http.Request, action string) {
 	w.Header().Set("Cache-Control", "no-store")
 	var in struct {
-		URL, Key, ID, Source, Decision string
-		Checksums                      []string
+		URL, Key, ID, Source, Decision, Mode    string
+		Address, User, Password, KeyFile, Trust string
+		Checksums                               []string
 	}
 	if r.Method == http.MethodPost {
 		if json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&in) != nil {
@@ -504,6 +717,34 @@ func (s *Server) duplicatesAPI(w http.ResponseWriter, r *http.Request, action st
 		w.WriteHeader(204)
 	case action == "search" && post:
 		if err := s.searchDuplicates(in.Source); err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		w.WriteHeader(204)
+	case action == "connect" && post:
+		err := s.connect(r.Context(), in.Address, in.User, in.Password, in.KeyFile, in.Trust)
+		var unknown unknownHost
+		if errors.As(err, &unknown) {
+			key, _, _, _, _ := ssh.ParseAuthorizedKey([]byte(unknown.key))
+			send(w, M{"unknown": unknown.key, "fingerprint": ssh.FingerprintSHA256(key), "type": key.Type()})
+			return
+		}
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		w.WriteHeader(204)
+	case action == "disconnect" && post:
+		d := s.lockDuplicates()
+		defer d.mu.Unlock()
+		if d.job != nil && d.job.Running {
+			fail(w, 409, "Poczekaj, aż skrypt na serwerze skończy pracę")
+			return
+		}
+		d.login, d.job, d.reviewed = nil, nil, ""
+		w.WriteHeader(204)
+	case action == "run" && post:
+		if err := s.startJob(in.Mode); err != nil {
 			fail(w, 400, err.Error())
 			return
 		}
@@ -575,15 +816,15 @@ func (s *Server) duplicatesAPI(w http.ResponseWriter, r *http.Request, action st
 		io.Copy(w, res.Body)
 	case action == "script":
 		d := s.lockDuplicates()
-		text, n := script(d.groups)
+		pairs := mergePairs(d.groups)
 		d.mu.Unlock()
-		if n == 0 {
+		if len(pairs) == 0 {
 			fail(w, 409, "Żadna para nie jest oznaczona do połączenia")
 			return
 		}
 		w.Header().Set("Content-Type", "application/x-sh")
 		w.Header().Set("Content-Disposition", `attachment; filename="polacz-duplikaty.sh"`)
-		io.WriteString(w, text)
+		io.WriteString(w, script(pairs))
 	default:
 		fail(w, 404, "Nie znaleziono")
 	}

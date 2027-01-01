@@ -1,6 +1,6 @@
 // Backup Viewer for Immich shows an Immich backup (photo folders + database dump) in Immich's own
 // interface, without a server. Photos and the dump are only ever opened for reading. The duplicates
-// page can also read from a running Immich server.
+// page can also read from a running Immich server and, over SSH, join identical files on it.
 package main
 
 import (
