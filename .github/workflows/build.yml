@@ -62,5 +62,11 @@ jobs:
         with: { name: BackupViewer }
       - uses: actions/download-artifact@v4
         with: { name: BackupViewer-source }
-      - run: gh release create "$GITHUB_REF_NAME" BackupViewer.exe BackupViewer-source.tar.gz --generate-notes -R "$GITHUB_REPOSITORY"
+      - name: Publish, or add the files to a release made on the GitHub page
+        run: |
+          if gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" BackupViewer.exe BackupViewer-source.tar.gz --clobber -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" BackupViewer.exe BackupViewer-source.tar.gz --generate-notes -R "$GITHUB_REPOSITORY"
+          fi
         env: { GH_TOKEN: '${{ github.token }}' }
