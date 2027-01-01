@@ -42,6 +42,14 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.26' }
+      - name: Encrypt and decrypt a key with Windows
+        shell: bash
+        run: |
+          mkdir -p web/dist && touch web/dist/index.html
+          go test -run TestSeal -v . | tee seal.txt
+          grep -q -- '--- PASS: TestSeal' seal.txt
       - uses: actions/download-artifact@v4
         with: { name: BackupViewer }
       - name: Start the program beside a small backup and close it again

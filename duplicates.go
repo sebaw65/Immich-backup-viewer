@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,7 +36,19 @@ var linkScript string
 type account struct {
 	ID, Name, Email string
 	key             string
+	sealed          []byte // the encrypted key, once it has been saved
 }
+
+// savedAccount is an account whose API key the user wants to keep, encrypted by Windows.
+type savedAccount struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Email string `json:"email"`
+	Key   []byte `json:"encryptedKey"`
+}
+
+// replaced in tests, which run where Windows cannot help
+var seal, unseal, sealing = sealBytes, unsealBytes, canSeal
 
 // Copy is one account's entry for a file.
 type Copy struct {
@@ -63,12 +76,15 @@ type Pair struct {
 	Done bool   `json:"done"` // false when the connection broke before the result was known
 }
 
-// Duplicates is the state of the page. API keys stay in memory and are never written to the disk.
+// Duplicates is the state of the page. API keys are written to the disk only when the user
+// asks for that, and only encrypted. The SSH password never is.
 type Duplicates struct {
 	mu        sync.Mutex
 	loaded    bool
 	url       string
 	accounts  []*account
+	remember  bool              // keep the API keys
+	unread    []savedAccount    // saved by another Windows user or computer
 	decisions map[string]string // checksum -> decision
 	source    string            // where the groups come from: "server", "backup" or ""
 	groups    []*Group
@@ -105,6 +121,8 @@ type job struct {
 type savedDuplicates struct {
 	URL       string            `json:"url"`
 	Decisions map[string]string `json:"decisions"`
+	Remember  bool              `json:"rememberKeys,omitempty"`
+	Accounts  []savedAccount    `json:"accounts,omitempty"`
 	SSH       string            `json:"ssh,omitempty"`
 	SSHUser   string            `json:"sshUser,omitempty"`
 	HostKeys  map[string]string `json:"hostKeys,omitempty"`
@@ -126,6 +144,16 @@ func (s *Server) lockDuplicates() *Duplicates {
 			}
 		}
 		d.url, d.decisions = f.URL, f.Decisions
+		d.remember = f.Remember
+		for _, a := range f.Accounts {
+			key, err := unseal(a.Key)
+			if err != nil {
+				logf("saved key of account %s not readable: %v", a.ID, err)
+				d.unread = append(d.unread, a)
+				continue
+			}
+			d.accounts = append(d.accounts, &account{a.ID, a.Name, a.Email, string(key), a.Key})
+		}
 		d.sshAddr, d.sshUser, d.hostKeys, d.joined = f.SSH, f.SSHUser, f.HostKeys, f.Joined
 		if d.decisions == nil {
 			d.decisions = map[string]string{}
@@ -141,9 +169,23 @@ func (s *Server) lockDuplicates() *Duplicates {
 }
 
 func (s *Server) saveDuplicates(d *Duplicates) error {
-	b, _ := json.MarshalIndent(savedDuplicates{d.url, d.decisions, d.sshAddr, d.sshUser, d.hostKeys, d.joined}, "", "  ")
+	var accounts []savedAccount
+	if d.remember {
+		for _, a := range d.accounts {
+			if a.sealed == nil {
+				var err error
+				if a.sealed, err = seal([]byte(a.key)); err != nil {
+					logf("key not encrypted, so not saved: %v", err)
+					return err
+				}
+			}
+			accounts = append(accounts, savedAccount{a.ID, a.Name, a.Email, a.sealed})
+		}
+		accounts = append(accounts, d.unread...)
+	}
+	b, _ := json.MarshalIndent(savedDuplicates{d.url, d.decisions, d.remember, accounts, d.sshAddr, d.sshUser, d.hostKeys, d.joined}, "", "  ")
 	tmp := s.duplicatesPath() + ".tmp"
-	err := os.WriteFile(tmp, b, 0o644)
+	err := os.WriteFile(tmp, b, 0o600)
 	if err == nil {
 		err = os.Rename(tmp, s.duplicatesPath())
 	}
@@ -414,7 +456,7 @@ func (s *Server) addAccount(ctx context.Context, address, key string) error {
 	if me.ID == "" {
 		return errors.New("Pod tym adresem odpowiada coś innego niż Immich")
 	}
-	a := &account{me.ID, me.Name, me.Email, key}
+	a := &account{me.ID, me.Name, me.Email, key, nil}
 	if a.Name == "" {
 		a.Name = a.Email
 	}
@@ -426,16 +468,17 @@ func (s *Server) addAccount(ctx context.Context, address, key string) error {
 	if d.url != base {
 		d.stop()
 		d.forgetServer()
-		d.url, d.accounts = base, nil // keys belong to one server
+		d.url, d.accounts, d.unread = base, nil, nil // keys belong to one server
 	}
-	for i, x := range d.accounts {
-		if x.ID == a.ID {
-			d.accounts[i] = a // a new key for the same account
-			return nil
-		}
+	d.unread = slices.DeleteFunc(d.unread, func(x savedAccount) bool { return x.ID == a.ID })
+	if i := slices.IndexFunc(d.accounts, func(x *account) bool { return x.ID == a.ID }); i >= 0 {
+		d.accounts[i] = a // a new key for the same account
+	} else {
+		d.accounts = append(d.accounts, a)
 	}
-	d.accounts = append(d.accounts, a)
-	s.saveDuplicates(d)
+	if s.saveDuplicates(d) != nil && d.remember {
+		return errors.New("Konto jest dodane, ale nie udało się zapisać klucza na dysku")
+	}
 	return nil
 }
 
@@ -451,7 +494,7 @@ func (d *Duplicates) state() M {
 	for _, p := range d.places {
 		places = append(places, p.Label())
 	}
-	return M{"place": where, "places": places, "ssh": M{"address": d.sshAddr, "user": d.sshUser, "connected": d.login != nil, "joined": len(d.joined[d.sshAddr])},
+	return M{"canRemember": sealing, "remember": d.remember, "unread": len(d.unread), "place": where, "places": places, "ssh": M{"address": d.sshAddr, "user": d.sshUser, "connected": d.login != nil, "joined": len(d.joined[d.sshAddr])},
 		"job": d.job, "reviewed": d.reviewed != "" && d.reviewed == pairLines(mergePairs(d.groups)),
 		"url": d.url, "accounts": accounts, "source": d.source, "running": d.running, "checked": d.checked, "message": d.message, "found": d.groups != nil}
 }
@@ -728,6 +771,7 @@ func (s *Server) duplicatesAPI(w http.ResponseWriter, r *http.Request, action st
 		Address, User, Password, KeyFile, Trust string
 		Checksums                               []string
 		Place                                   int
+		Remember                                bool
 	}
 	if r.Method == http.MethodPost {
 		if json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&in) != nil {
@@ -763,11 +807,28 @@ func (s *Server) duplicatesAPI(w http.ResponseWriter, r *http.Request, action st
 		for i, a := range d.accounts {
 			if a.ID == in.ID {
 				d.accounts = append(d.accounts[:i:i], d.accounts[i+1:]...)
+				if s.saveDuplicates(d) != nil {
+					fail(w, 500, "Nie udało się usunąć zapisanego klucza z dysku")
+					return
+				}
 				if d.source == "server" {
 					d.stop()
 				}
 				break
 			}
+		}
+		w.WriteHeader(204)
+	case action == "remember" && post:
+		d := s.lockDuplicates()
+		defer d.mu.Unlock()
+		old, unread := d.remember, d.unread
+		if d.remember = in.Remember && sealing; !d.remember {
+			d.unread = nil
+		}
+		if s.saveDuplicates(d) != nil {
+			d.remember, d.unread = old, unread
+			fail(w, 500, "Nie udało się zmienić zapisanych kluczy. Szczegóły są w log.txt.")
+			return
 		}
 		w.WriteHeader(204)
 	case action == "search" && post:

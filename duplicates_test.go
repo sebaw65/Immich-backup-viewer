@@ -276,3 +276,53 @@ func TestLinkScript(t *testing.T) {
 		t.Error("left behind:", left)
 	}
 }
+
+func TestRememberKeys(t *testing.T) {
+	realSeal, realUnseal, realSealing := seal, unseal, sealing
+	defer func() { seal, unseal, sealing = realSeal, realUnseal, realSealing }()
+	flip := func(b []byte) ([]byte, error) {
+		out := []byte{}
+		for _, c := range b {
+			out = append(out, c^0x55)
+		}
+		return out, nil
+	}
+	seal, unseal, sealing = flip, flip, true
+	srv, dir := fakeImmich(t), t.TempDir()
+	s := &Server{dataDir: dir}
+	add := func(key string) {
+		t.Helper()
+		if w := callViewer(s, "POST", "duplicates/account", fmt.Sprintf(`{"url":"%s","key":"%s"}`, srv.URL, key)); w.Code != 204 {
+			t.Fatal(w.Code, w.Body)
+		}
+	}
+	saved := func() string { b, _ := os.ReadFile(filepath.Join(dir, "duplicates.json")); return string(b) }
+	add("ka")
+	if strings.Contains(saved(), "encryptedKey") {
+		t.Error("saved without being asked:", saved())
+	}
+	callViewer(s, "POST", "duplicates/remember", `{"remember":true}`)
+	add("kb")
+	if text := saved(); strings.Count(text, "encryptedKey") != 2 || strings.Contains(text, `"ka"`) {
+		t.Error(text)
+	}
+	s = &Server{dataDir: dir} // after a restart the search works without typing the keys again
+	if gs := searchGroups(t, s, "server"); len(gs) != 1 {
+		t.Error(gs)
+	}
+	callViewer(s, "POST", "duplicates/remove", `{"id":"A"}`)
+	if strings.Count(saved(), "encryptedKey") != 1 {
+		t.Error("removed account still saved:", saved())
+	}
+	// on another computer the key stays in the file, but is not used
+	unseal = func([]byte) ([]byte, error) { return nil, os.ErrPermission }
+	s = &Server{dataDir: dir}
+	add("ka")
+	if strings.Count(saved(), "encryptedKey") != 2 || len(s.dup.accounts) != 1 {
+		t.Error(saved())
+	}
+	callViewer(s, "POST", "duplicates/remember", `{"remember":false}`)
+	if strings.Contains(saved(), "encryptedKey") {
+		t.Error("keys left after the user turned it off:", saved())
+	}
+}

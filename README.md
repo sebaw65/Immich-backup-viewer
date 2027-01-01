@@ -57,7 +57,7 @@ sh polacz-duplikaty.sh --cofnij   # splits them into separate copies again
 - Thumbnails, photos in the locked folder, the trash, external libraries and the video part of live photos are left alone.
 - A backup that copies file by file stores the joined files separately, so it does not get smaller.
 - The server changes only when you confirm joining or undoing. Searching and checking only read.
-- API keys and the SSH password stay in memory until the program is closed. `BackupViewer-data\duplicates.json` keeps the addresses, the SSH user name, the server's public key, your decisions and the list of joined files. On the first connection, compare the fingerprint of the server's key; the program refuses to log in if the key changes later.
+- API keys stay in memory until the program is closed, unless you tick “Zapamiętaj klucze” (Remember keys). Windows then encrypts them for your Windows account (DPAPI), so a copied file is useless on another computer. Other programs that run under your account could still decrypt them. The SSH password is never saved. `BackupViewer-data\duplicates.json` keeps the addresses, the SSH user name, the server's public key, your decisions and the list of joined files. On the first connection, compare the fingerprint of the server's key; the program refuses to log in if the key changes later.
 
 ## Building
 

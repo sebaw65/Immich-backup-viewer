@@ -16,6 +16,8 @@
   p { margin: 0 0 12px; color: var(--dim); overflow-wrap: anywhere; }
   a { color: var(--accent); }
   label { display: block; margin: 12px 0 4px; font-weight: 600; }
+  .check { display: flex; gap: 8px; align-items: center; font-weight: 400; cursor: pointer; }
+  .check input { width: 18px; height: 18px; margin: 0; }
   input { width: 100%; padding: 10px 12px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
   button, .button { display: inline-block; padding: 8px 18px; font: inherit; font-weight: 600; cursor: pointer; text-decoration: none; color: var(--accent); background: none; border: 1px solid var(--line); border-radius: 999px; }
   button:disabled { opacity: 0.5; cursor: default; }
@@ -70,7 +72,8 @@
       <label for="key">Klucz API konta</label>
       <input id="key" type="password" spellcheck="false" autocomplete="off" required />
       <div class="row"><button id="add">Dodaj konto</button></div>
-      <p class="note">Program pamięta klucze tylko do zamknięcia i nie zapisuje ich na dysku.</p>
+      <label class="check" id="rememberRow"><input id="remember" type="checkbox" /> Zapamiętaj klucze na tym komputerze</label>
+      <p class="note" id="rememberHint"></p>
     </form>
     <p class="error" id="formError" role="alert" hidden></p>
     <div id="accounts"></div>
@@ -197,6 +200,10 @@
       remove.onclick = async () => { await call("remove", { id: a.id }).catch((e) => error("searchError", e)); refresh(); };
       return el("div", { className: "account" }, el("span", {}, a.name, el("small", { textContent: a.email })), remove);
     }));
+    $("remember").checked = s.remember;
+    $("rememberRow").hidden = !s.canRemember;
+    $("rememberHint").textContent = (s.remember ? "Klucze są zapisane w zaszyfrowanej postaci. Odczyta je tylko Twoje konto Windows na tym komputerze. Odznaczenie usuwa je z dysku." : "Program pamięta klucze tylko do zamknięcia i nie zapisuje ich na dysku.")
+      + (s.unread ? " Części zapisanych kluczy nie da się tu odczytać, bo zapisało je inne konto Windows albo inny komputer. Dodaj te konta jeszcze raz." : "");
     keysLink();
     $("server").disabled = s.running || s.accounts.length < 2;
     $("searchHint").textContent = s.accounts.length < 2 ? "Szukanie na serwerze odblokuje się po dodaniu dwóch kont. Podgląd backupu działa bez kluczy, ale nie pozwala niczego połączyć." : "";
@@ -405,6 +412,11 @@
   $("undo").onclick = () => ask("undo", "Program zrobi z powrotem osobne kopie na serwerze. Potrzebne będzie na nie miejsce na dysku. Cofnąć?");
   $("no").onclick = () => ($("confirm").hidden = true);
   $("otherServer").onclick = async () => { try { await call("disconnect", {}); await refresh(); } catch (e) { error("sshError", e); } };
+  $("remember").onchange = async () => {
+    error("formError");
+    try { await call("remember", { remember: $("remember").checked }); } catch (e) { error("formError", e); }
+    refresh().catch((e) => error("formError", e));
+  };
   $("url").oninput = () => { typed = true; keysLink(); };
   $("server").onclick = () => search("server");
   $("backup").onclick = () => search("backup");
