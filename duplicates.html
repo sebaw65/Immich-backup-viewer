@@ -206,7 +206,7 @@
       + (s.unread ? " Części zapisanych kluczy nie da się tu odczytać, bo zapisało je inne konto Windows albo inny komputer. Dodaj te konta jeszcze raz." : "");
     keysLink();
     $("server").disabled = s.running || s.accounts.length < 2;
-    $("searchHint").textContent = s.accounts.length < 2 ? "Szukanie na serwerze odblokuje się po dodaniu dwóch kont. Podgląd backupu działa bez kluczy, ale nie pozwala niczego połączyć." : "";
+    $("searchHint").textContent = s.accounts.length < 2 ? "„Szukaj na serwerze” jest wygaszone, bo " + (s.accounts.length ? "dodane jest tylko jedno konto. Duplikatów szuka się między kontami, więc dodaj klucz API drugiego." : "nie ma jeszcze żadnego konta. Dodaj klucze API co najmniej dwóch.") + " Podgląd backupu działa bez kluczy, ale nie pozwala niczego połączyć." : "";
     $("backup").disabled = s.running || !s.backup;
     $("progress").hidden = !s.running;
     $("progress").textContent = "Szukam duplikatów… Sprawdzone zdjęcia i filmy: " + number(s.checked);
@@ -283,7 +283,8 @@
   // the one thing to do now: [text, button, action]
   function next(merge) {
     const { ssh, job } = state, n = state.accounts.length;
-    const find = n >= 2 ? ["Konta są dodane. Wyszukaj duplikaty na serwerze.", "Szukaj na serwerze", () => search("server")]
+    const find = $("key").value && n < 2 ? ["Klucz jest wpisany, ale konto nie jest jeszcze dodane. Kliknij „Dodaj konto”.", "Dodaj konto", () => $("form").requestSubmit()]
+      : n >= 2 ? ["Konta są dodane. Wyszukaj duplikaty na serwerze.", "Szukaj na serwerze", () => search("server")]
       : [(n ? "Masz dodane jedno konto. Dodaj klucz API drugiego." : "Wpisz w kroku 1 adres Immicha i dodaj klucze API co najmniej dwóch kont."), n ? "Dodaj drugie konto" : "Dodaj konta", go(state.url || $("url").value ? "key" : "url", true)];
     if (state.running || job?.running) return null;
     if (state.source !== "server") return find;
@@ -295,7 +296,9 @@
     if (!state.reviewed) return [marked + "Sprawdź pliki. To jeszcze niczego nie zmieni.", "Sprawdź pliki", () => { go("finish")(); run("check"); }];
     return ["Pliki są sprawdzone. Zrób świeży backup i połącz je.", "Połącz pliki", () => { $("link").onclick(); go("confirm")(); }];
   }
-  function renderNext(merge) {
+  let marked = [];
+  function renderNext(merge = marked) {
+    marked = merge;
     const x = next(merge);
     $("next").hidden = !x;
     if (!x) return;
@@ -417,6 +420,7 @@
     try { await call("remember", { remember: $("remember").checked }); } catch (e) { error("formError", e); }
     refresh().catch((e) => error("formError", e));
   };
+  $("key").oninput = () => renderNext();
   $("url").oninput = () => { typed = true; keysLink(); };
   $("server").onclick = () => search("server");
   $("backup").onclick = () => search("backup");
@@ -426,10 +430,12 @@
     e.preventDefault();
     error("formError");
     $("add").disabled = true;
+    const before = state.accounts?.length;
     try {
       await call("account", { url: $("url").value, key: $("key").value });
       $("key").value = ""; typed = false;
       await refresh();
+      if (before && state.accounts.length === before) error("formError", new Error("To klucz konta, które już jest na liście. Zaloguj się w Immichu na inne konto i utwórz klucz tam."));
     } catch (x) { error("formError", x); }
     $("add").disabled = false;
   };
