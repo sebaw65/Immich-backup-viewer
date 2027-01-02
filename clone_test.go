@@ -16,9 +16,9 @@ type cloneState struct {
 	ID             int
 	Warnings       []string
 	Targets        []struct {
-		Path, Error                                 string
-		Files, Same, Extra, Done, Deleted, Problems int
-		Notes                                       []string
+		Path, Error                                       string
+		Files, Same, Kept, Extra, Done, Deleted, Problems int
+		Notes                                             []string
 	}
 }
 
@@ -41,7 +41,7 @@ func cloneWait(t *testing.T, s *Server) (st cloneState) {
 
 func cloneCheck(t *testing.T, s *Server, mirror bool, source string, targets ...string) cloneState {
 	t.Helper()
-	b, _ := json.Marshal(M{"source": source, "targets": targets, "mirror": mirror})
+	b, _ := json.Marshal(M{"source": source, "targets": targets, "overwrite": true, "mirror": mirror})
 	if r := callViewer(s, "POST", "clone/check", string(b)); r.Code != 204 {
 		t.Fatalf("check: %d %s", r.Code, r.Body)
 	}
@@ -217,5 +217,123 @@ func TestCloneFolders(t *testing.T) {
 	}
 	if n, err := freeSpace(dir); err != nil || n <= 0 {
 		t.Errorf("free space: %d %v", n, err)
+	}
+}
+
+func TestCloneAtOnce(t *testing.T) {
+	s, src, dir := cloneSource(t)
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	for i := range 300 { // many folders, as Immich has
+		write(t, filepath.Join(src, "thumbs", fmt.Sprintf("%02x", i%16), fmt.Sprint(i), "t.webp"), fmt.Sprint("thumb ", i))
+	}
+	write(t, filepath.Join(b, "upload", "a", "1.jpg"), "older")
+	write(t, filepath.Join(b, "upload", "a", "gone.jpg"), "deleted in Immich")
+	write(t, filepath.Join(b, "upload", "a", "left.jpg"+partSuffix), "half a fi")
+	run := func(mirror bool, targets ...string) (int, cloneState) {
+		body, _ := json.Marshal(M{"source": src, "targets": targets, "overwrite": true, "mirror": mirror})
+		r := callViewer(s, "POST", "clone/copy", string(body))
+		return r.Code, cloneWait(t, s)
+	}
+	code, st := run(false, a, filepath.Join(dir, "unplugged", "x"), b)
+	want := tree(t, src)
+	delete(want, dataDirName+"/index.bin")
+	if got := tree(t, a); code != 204 || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("a: %d files, want %d; %+v", len(got), len(want), st)
+	}
+	want["upload/a/gone.jpg"] = "deleted in Immich"
+	if got := tree(t, b); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("b: %d files, want %d; %+v", len(got), len(want), st)
+	}
+	if st.Phase != "done" || st.Message != "" || st.Targets[0].Done != 305 || st.Targets[0].Problems != 0 || st.Targets[1].Error == "" {
+		t.Errorf("result: %+v", st)
+	}
+	if _, st = run(false, a, b); st.Targets[0].Files != 0 || st.Targets[0].Same != 305 || st.Targets[1].Files != 0 {
+		t.Errorf("second run: %+v", st)
+	}
+	// deleting, also of a whole folder
+	write(t, filepath.Join(a, "upload", "old", "deep", "x.jpg"), "gone")
+	write(t, filepath.Join(a, "Music", "song.mp3"), "not from Immich")
+	write(t, filepath.Join(a, "letter.txt"), "not from Immich")
+	_, st = run(true, a, b)
+	delete(want, "upload/a/gone.jpg")
+	if got := tree(t, b); st.Targets[1].Deleted != 1 || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("b not mirrored: %+v", st)
+	}
+	want["Music/song.mp3"], want["letter.txt"] = "not from Immich", "not from Immich"
+	if got := tree(t, a); st.Targets[0].Deleted != 1 || fmt.Sprint(got) != fmt.Sprint(want) || isDir(filepath.Join(a, "upload", "old")) {
+		t.Errorf("a not mirrored: %+v", st)
+	}
+	// after a problem nothing is deleted
+	write(t, filepath.Join(a, "upload", "old.jpg"), "gone")
+	write(t, filepath.Join(src, "upload", "new.jpg"), "new")
+	write(t, filepath.Join(a, "upload", "new.jpg", "folder in the way"), "x")
+	if _, st = run(true, a); st.Targets[0].Problems == 0 || st.Targets[0].Deleted != 0 || !isFile(filepath.Join(a, "upload", "old.jpg")) {
+		t.Errorf("deleted after a problem: %+v", st)
+	}
+	// a folder too deep in an earlier copy
+	if code, _ = run(false, filepath.Join(b, "thumbs")); code != 400 {
+		t.Error("a target with another layout was accepted")
+	}
+	if st = cloneCheck(t, s, false, src, filepath.Join(b, "thumbs")); len(st.Warnings) != 1 {
+		t.Errorf("no warning about the layout: %+v", st)
+	}
+}
+
+func TestCloneStop(t *testing.T) {
+	s, src, dir := cloneSource(t)
+	for i := range 2000 {
+		write(t, filepath.Join(src, "thumbs", fmt.Sprint(i), "t.webp"), "x")
+	}
+	for _, action := range []string{"clone/check", "clone/copy"} {
+		b, _ := json.Marshal(M{"source": src, "targets": []string{filepath.Join(dir, "a")}})
+		if r := callViewer(s, "POST", action, string(b)); r.Code != 204 {
+			t.Fatal(r.Body)
+		}
+		callViewer(s, "POST", "clone/stop", "{}")
+		if st := cloneWait(t, s); st.Message == "" {
+			t.Errorf("%s not stopped: %+v", action, st)
+		}
+	}
+	for i := 0; s.active.Load() != 0 && i < 100; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s.active.Load() != 0 {
+		t.Error("the program would not close")
+	}
+}
+
+func TestCloneSafely(t *testing.T) {
+	for _, check := range []bool{false, true} {
+		s, src, dir := cloneSource(t)
+		a := filepath.Join(dir, "a")
+		write(t, filepath.Join(a, "upload", "a", "1.jpg"), "edited")
+		write(t, filepath.Join(a, "upload", "a", "gone.jpg"), "deleted in Immich")
+		write(t, filepath.Join(a, "thumbs", "X", "1.WEBP"), "the same name on some disks")
+		_, err := os.Lstat(filepath.Join(a, "thumbs", "x", "1.webp"))
+		sameName := err == nil
+		// deleting without overwriting has no effect
+		b, _ := json.Marshal(M{"source": src, "targets": []string{a}, "mirror": true, "check": check})
+		if check {
+			if r := callViewer(s, "POST", "clone/check", string(b)); r.Code != 204 {
+				t.Fatal(r.Body)
+			}
+			if r := callViewer(s, "POST", "clone/start", fmt.Sprintf(`{"id":%d}`, cloneWait(t, s).ID)); r.Code != 204 {
+				t.Fatal(r.Body)
+			}
+		} else if r := callViewer(s, "POST", "clone/copy", string(b)); r.Code != 204 {
+			t.Fatal(r.Body)
+		}
+		st := cloneWait(t, s)
+		got := tree(t, a)
+		kept := 1
+		if sameName {
+			kept = 2
+		}
+		if got["upload/a/1.jpg"] != "edited" || got["upload/a/gone.jpg"] == "" || got["thumbs/X/1.WEBP"] != "the same name on some disks" {
+			t.Errorf("check %v: changed what was there: %+v", check, st)
+		}
+		if got["upload/a/2.jpg"] == "" || st.Targets[0].Kept != kept || st.Targets[0].Done != 5-kept || st.Targets[0].Files != 5-kept || st.Targets[0].Problems != 0 {
+			t.Errorf("check %v: %+v", check, st)
+		}
 	}
 }
