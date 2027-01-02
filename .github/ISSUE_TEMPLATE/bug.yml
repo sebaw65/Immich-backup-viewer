@@ -1,0 +1,40 @@
+name: Bug report
+description: Something does not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This page is public. **Do not attach your database dump or private photos**, and remove names, email addresses and paths you do not want to share from `log.txt` and screenshots.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can it be repeated?
+  - type: input
+    id: version
+    attributes:
+      label: Program version
+      placeholder: v1.0.0
+    validations:
+      required: true
+  - type: input
+    id: immich
+    attributes:
+      label: Immich version that made the backup
+      description: It is often in the name of the dump, for example immich-db-backup-…-v2.5.6-….sql.gz
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+  - type: textarea
+    id: log
+    attributes:
+      label: Relevant lines from BackupViewer-data\log.txt
+      description: Read them before you paste them.
+      render: text
