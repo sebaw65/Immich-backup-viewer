@@ -39,7 +39,7 @@ The “Kopia zapasowa” (Backup copy) button in the sidebar, also linked on the
 
 1. Choose the source: the folder with `upload`, `library`, `thumbs` and `backups`, on a disk or in a network share.
 2. Choose one or more targets. Each file is read once and written to all of them.
-3. Click “Sprawdź, co się skopiuje” (Check). This changes nothing; it shows what is new and whether there is enough space. Then start the copy.
+3. Click “Sprawdź, co się skopiuje” (Check). This changes nothing; it shows what is new and whether there is enough space. Then start the copy. Or click “Kopiuj od razu” (Copy right away): folders are then compared while the copying already runs, which saves waiting for the check, but does not show the amount and the free space first.
 
 - To copy straight from the server, the server has to share the Immich folder on the network, for example with Samba (read-only access is enough). On Windows enter the address as `\\server\folder`; on macOS and Linux mount the share first and choose its folder. Copying from one disk to another needs no Samba.
 - Only new and changed files are copied, compared by size and modification time. An interrupted copy continues where it stopped.

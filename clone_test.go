@@ -219,3 +219,68 @@ func TestCloneFolders(t *testing.T) {
 		t.Errorf("free space: %d %v", n, err)
 	}
 }
+
+func TestCloneAtOnce(t *testing.T) {
+	s, src, dir := cloneSource(t)
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	for i := range 300 { // many folders, as Immich has
+		write(t, filepath.Join(src, "thumbs", fmt.Sprintf("%02x", i%16), fmt.Sprint(i), "t.webp"), fmt.Sprint("thumb ", i))
+	}
+	write(t, filepath.Join(b, "upload", "a", "1.jpg"), "older")
+	write(t, filepath.Join(b, "upload", "a", "gone.jpg"), "deleted in Immich")
+	write(t, filepath.Join(b, "upload", "a", "left.jpg"+partSuffix), "half a fi")
+	run := func(mirror bool, targets ...string) (int, cloneState) {
+		body, _ := json.Marshal(M{"source": src, "targets": targets, "mirror": mirror})
+		r := callViewer(s, "POST", "clone/copy", string(body))
+		return r.Code, cloneWait(t, s)
+	}
+	code, st := run(false, a, filepath.Join(dir, "unplugged", "x"), b)
+	want := tree(t, src)
+	delete(want, dataDirName+"/index.bin")
+	if got := tree(t, a); code != 204 || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("a: %d files, want %d; %+v", len(got), len(want), st)
+	}
+	want["upload/a/gone.jpg"] = "deleted in Immich"
+	if got := tree(t, b); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("b: %d files, want %d; %+v", len(got), len(want), st)
+	}
+	if st.Phase != "done" || st.Message != "" || st.Targets[0].Done != 305 || st.Targets[0].Problems != 0 || st.Targets[1].Error == "" {
+		t.Errorf("result: %+v", st)
+	}
+	if _, st = run(false, a, b); st.Targets[0].Files != 0 || st.Targets[0].Same != 305 || st.Targets[1].Files != 0 {
+		t.Errorf("second run: %+v", st)
+	}
+	if code, _ = run(true, a); code != 400 {
+		t.Error("deleting without a check was accepted")
+	}
+	// a folder too deep in an earlier copy
+	if code, _ = run(false, filepath.Join(b, "thumbs")); code != 400 {
+		t.Error("a target with another layout was accepted")
+	}
+	if st = cloneCheck(t, s, false, src, filepath.Join(b, "thumbs")); len(st.Warnings) != 1 {
+		t.Errorf("no warning about the layout: %+v", st)
+	}
+}
+
+func TestCloneStop(t *testing.T) {
+	s, src, dir := cloneSource(t)
+	for i := range 2000 {
+		write(t, filepath.Join(src, "thumbs", fmt.Sprint(i), "t.webp"), "x")
+	}
+	for _, action := range []string{"clone/check", "clone/copy"} {
+		b, _ := json.Marshal(M{"source": src, "targets": []string{filepath.Join(dir, "a")}})
+		if r := callViewer(s, "POST", action, string(b)); r.Code != 204 {
+			t.Fatal(r.Body)
+		}
+		callViewer(s, "POST", "clone/stop", "{}")
+		if st := cloneWait(t, s); st.Message == "" {
+			t.Errorf("%s not stopped: %+v", action, st)
+		}
+	}
+	for i := 0; s.active.Load() != 0 && i < 100; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s.active.Load() != 0 {
+		t.Error("the program would not close")
+	}
+}

@@ -70,7 +70,8 @@
       <p class="note">Nowy folder możesz dopisać na końcu ścieżki, program go utworzy.</p>
       <label class="check"><input id="mirror" type="checkbox" /> Usuwaj w miejscach docelowych pliki, których nie ma już w źródle</label>
       <p class="note">Bez zaznaczenia kopia zachowuje też zdjęcia usunięte później z Immicha. Z zaznaczeniem program usuwa tylko w tych folderach, które są też w źródle, i dopiero gdy wszystko się skopiuje.</p>
-      <div class="row"><button class="go" id="check">Sprawdź, co się skopiuje</button></div>
+      <div class="row"><button class="go" id="check">Sprawdź, co się skopiuje</button><button type="button" id="now">Kopiuj od razu</button></div>
+      <p class="note" id="nowHint"></p>
     </form>
     <p class="error" id="error" role="alert" hidden></p>
   </section>
@@ -145,12 +146,13 @@
   $("cancel").onclick = () => $("picker").close();
 
   function place(t) {
+    const s = state;
     const box = el("div", { className: "box" }, el("strong", { textContent: t.path }));
     const line = (text, bad) => box.append(el("p", { textContent: text, className: bad ? "error" : "" }));
     if (state.phase === "ready") {
       if (!t.error || t.files) line((t.files ? "Do skopiowania: " + number(t.files) + " (" + size(t.bytes) + ")" : "Nie ma nic nowego do skopiowania") + ", bez zmian: " + number(t.same) + (t.free >= 0 ? ". Wolne miejsce: " + size(t.free) : "") + ".");
       if (t.extra && !t.error) line("Do usunięcia: " + number(t.extra) + " (" + size(t.extraBytes) + "), bo nie ma ich już w źródle.", true);
-    } else if (!t.error || t.done) line("Skopiowane: " + number(t.done) + " z " + number(t.files) + (t.deleted ? ", usunięte: " + number(t.deleted) : "") + (t.problems ? ", problemy: " + number(t.problems) : "") + ".");
+    } else if (!t.error || t.done) line("Skopiowane: " + number(t.done) + (s.listing ? "" : " z " + number(t.files)) + ", bez zmian: " + number(t.same) + (t.deleted ? ", usunięte: " + number(t.deleted) : "") + (t.problems ? ", problemy: " + number(t.problems) : "") + ".");
     if (t.error) line(t.error, true);
     if (t.notes.length) box.append(el("details", { open: opened.has(t.path), ontoggle: (e) => opened[e.target.open ? "add" : "delete"](t.path) }, el("summary", { textContent: "Szczegóły problemów" }), el("pre", { textContent: t.notes.join("\n") })));
     return box;
@@ -160,6 +162,8 @@
   function render() {
     const s = state, busy = s.phase === "checking" || s.phase === "copying";
     for (const e of $("form").elements) e.disabled = busy;
+    $("now").disabled ||= $("mirror").checked;
+    $("nowHint").textContent = $("mirror").checked ? "„Kopiuj od razu” działa tylko bez usuwania. Najpierw trzeba sprawdzić, co zniknie." : "„Kopiuj od razu” porównuje pliki w trakcie kopiowania, więc zaczyna bez czekania. Nie pokaże wcześniej, ile tego jest i czy wystarczy miejsca.";
     $("result").hidden = !s.message && (!s.phase || (edited && !busy));
     $("stop").hidden = !busy;
     const usable = s.targets.filter((t) => !t.error), todo = usable.some((t) => t.files || t.extra);
@@ -170,15 +174,16 @@
     if (s.phase === "checking") text = "Pliki znalezione w źródle: " + number(s.scanned) + ". To jeszcze niczego nie zmienia.";
     if (s.phase === "ready" && todo) { const n = usable.reduce((n, t) => n + t.extra, 0); text = n ? "Po skopiowaniu program usunie z miejsc docelowych pliki, których nie ma w źródle (" + number(n) + "). Tego nie da się cofnąć." : "Nic nie zostanie usunięte."; }
     if (s.phase === "copying") {
-      const left = s.seconds > 20 && s.read ? (s.seconds * (s.bytes - s.read)) / s.read / 60 : -1;
+      const left = !s.listing && s.seconds > 20 && s.read ? (s.seconds * (s.bytes - s.read)) / s.read / 60 : -1;
       text = s.read < s.bytes || !s.targets.some((t) => t.deleted) ? size(s.read) + " z " + size(s.bytes) + (left >= 0 ? ", zostało około " + (left < 90 ? Math.ceil(left) + " min" : (left / 60).toLocaleString("pl", { maximumFractionDigits: 1 }) + " godz.") : "") : "Usuwam pliki, których nie ma w źródle";
+      if (s.listing) text = "Porównane pliki: " + number(s.scanned) + ", skopiowane: " + size(s.read) + ". Reszta folderów jest jeszcze sprawdzana";
       text += ". Możesz zamknąć okno, kopiowanie będzie trwało dalej. Nie usypiaj komputera i nie odłączaj dysków.";
     }
     if (s.phase === "done" && !s.message) text = failed ? "Uruchom kopię jeszcze raz, a program dokończy to, czego brakuje." : "Przed odłączeniem dysku użyj bezpiecznego usuwania sprzętu.";
     $("text").textContent = text;
     $("start").textContent = usable.some((t) => t.extra) ? "Kopiuj i usuń zbędne" : "Kopiuj";
     $("bar").hidden = !busy;
-    if (s.phase === "copying" && s.bytes) { $("bar").max = s.bytes; $("bar").value = s.read; } else $("bar").removeAttribute("value");
+    if (s.phase === "copying" && s.bytes && !s.listing) { $("bar").max = s.bytes; $("bar").value = s.read; } else $("bar").removeAttribute("value");
     $("warnings").replaceChildren(...s.warnings.map((w) => el("p", { className: "error", textContent: w })));
     $("places").replaceChildren(...(s.phase === "checking" ? [] : s.targets.map(place)));
   }
@@ -204,10 +209,11 @@
   $("pickSource").onclick = () => open($("source"));
   $("addTarget").onclick = () => { addTarget().focus(); change(); };
   $("form").oninput = change;
-  $("form").onsubmit = async (e) => {
-    e.preventDefault();
-    if (await act("check", { source: $("source").value, targets: inputs().map((i) => i.value), mirror: $("mirror").checked })) $("result").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  const submit = async (action) => {
+    if (await act(action, { source: $("source").value, targets: inputs().map((i) => i.value), mirror: $("mirror").checked })) $("result").scrollIntoView({ behavior: "smooth", block: "nearest" });
   };
+  $("form").onsubmit = (e) => { e.preventDefault(); submit("check"); };
+  $("now").onclick = () => submit("copy");
   $("start").onclick = () => act("start", { id: state.id });
   $("stop").onclick = () => act("stop", {});
   refresh().catch((e) => error("error", e));
