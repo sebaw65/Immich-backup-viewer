@@ -9,7 +9,17 @@ import (
 	"runtime"
 )
 
-func showError(msg string) { fmt.Fprintln(os.Stderr, msg) }
+func showError(msg string) {
+	fmt.Fprintln(os.Stderr, msg)
+	if runtime.GOOS == "darwin" {
+		return // a program started from Finder has a Terminal window
+	}
+	for _, c := range [][]string{{"zenity", "--error", "--no-markup", "--text=" + msg}, {"kdialog", "--error", msg}} {
+		if exec.Command(c[0], c[1:]...).Run() == nil {
+			return
+		}
+	}
+}
 
 func openBrowser(url, _ string) error { return openDefault(url) }
 

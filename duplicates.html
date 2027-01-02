@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="pl">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Duplikaty - Backup Viewer for Immich</title>
+<link rel="icon" href="/_viewer/icon.svg" />
+<style>
+  :root { color-scheme: light dark; --bg: #f7f7f8; --card: #fff; --fg: #1c1d22; --dim: #62646e; --line: #d9dae0; --accent: #4250af; --on: #fff; --bad: #b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0a0a0a; --card: #18191d; --fg: #eceef4; --dim: #9fa2ae; --line: #34363e; --accent: #acc0fa; --on: #10142a; --bad: #ffb4ab; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: var(--bg); color: var(--fg); font: 16px/1.5 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 1000px; margin: 0 auto; display: grid; gap: 16px; }
+  section, .pair { min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 24px; }
+  h1 { font-size: 24px; line-height: 1.3; margin: 8px 0 0; }
+  h2 { font-size: 18px; margin: 0 0 8px; }
+  p { margin: 0 0 12px; color: var(--dim); overflow-wrap: anywhere; }
+  a { color: var(--accent); }
+  label { display: block; margin: 12px 0 4px; font-weight: 600; }
+  .check { display: flex; gap: 8px; align-items: center; font-weight: 400; cursor: pointer; }
+  .check input { width: 18px; height: 18px; margin: 0; }
+  input { width: 100%; padding: 10px 12px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+  button, .button { display: inline-block; padding: 8px 18px; font: inherit; font-weight: 600; cursor: pointer; text-decoration: none; color: var(--accent); background: none; border: 1px solid var(--line); border-radius: 999px; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .go, [aria-pressed="true"] { background: var(--accent); color: var(--on); border-color: var(--accent); }
+  input:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 16px; }
+  .account { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-top: 8px; padding: 10px 16px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
+  .account small, .copy small { display: block; color: var(--dim); overflow-wrap: anywhere; }
+  .error { color: var(--bad); margin: 12px 0 0; }
+  code { padding: 2px 6px; white-space: nowrap; background: var(--bg); border-radius: 6px; }
+  ol { margin: 0; padding-left: 24px; }
+  li { margin-bottom: 8px; }
+  .box { margin-top: 16px; padding: 16px; background: var(--bg); border: 1px solid var(--accent); border-radius: 12px; }
+  details { margin-top: 16px; }
+  details p { margin: 8px 0 0; }
+  .note { margin: 12px 0 0; font-size: 14px; }
+  summary { cursor: pointer; color: var(--accent); }
+  details ol { margin-top: 12px; }
+  pre { max-height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+  progress { width: 100%; height: 8px; accent-color: var(--accent); }
+  #job { margin-top: 16px; }
+  #next { position: sticky; bottom: 16px; display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; padding: 12px 16px; background: var(--card); border: 1px solid var(--accent); border-radius: 16px; }
+  #list { display: grid; gap: 16px; }
+  .copies { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+  .copy a { display: block; }
+  .copy img { display: block; width: 100%; height: 260px; object-fit: contain; background: var(--bg); border-radius: 8px; margin-bottom: 8px; }
+  [hidden] { display: none !important; }
+</style>
+<main>
+  <header>
+    <a href="/">Wróć do zdjęć</a>
+    <h1>Duplikaty między kontami</h1>
+    <p>Znajduje identyczne pliki, które ma więcej niż jedno konto. Szukanie i przeglądanie niczego nie zmienia, ani na serwerze, ani w backupie.</p>
+  </header>
+
+  <section>
+    <h2>Krok 1. Znajdź duplikaty</h2>
+    <p>Potrzebny jest klucz API każdego konta, które chcesz porównać, czyli co najmniej dwa.</p>
+    <form id="form">
+      <label for="url">Adres serwera</label>
+      <input id="url" placeholder="http://192.168.1.10:2283" spellcheck="false" autocomplete="off" required />
+      <details open>
+        <summary>Skąd wziąć klucz API</summary>
+        <ol>
+          <li><a id="keys" target="_blank" rel="noreferrer">Otwórz klucze API w Immichu</a> <span id="keysHint">(najpierw wpisz wyżej adres serwera)</span> i zaloguj się na konto, które chcesz dodać. Ta strona jest też w Immichu pod: Ustawienia konta, Klucze API.</li>
+          <li>Kliknij „Nowy Klucz API” i wpisz dowolną nazwę, na przykład „duplikaty”.</li>
+          <li>Zaznacz uprawnienia <code>user.read</code>, <code>asset.read</code>, <code>asset.view</code> i <code>album.read</code>, a potem kliknij „Utwórz”.</li>
+          <li>Skopiuj klucz, bo Immich pokaże go tylko raz. Wklej go niżej i kliknij „Dodaj konto”.</li>
+          <li>Wyloguj się w Immichu i zrób to samo dla następnego konta.</li>
+        </ol>
+      </details>
+      <label for="key">Klucz API konta</label>
+      <input id="key" type="password" spellcheck="false" autocomplete="off" required />
+      <div class="row"><button id="add">Dodaj konto</button></div>
+      <label class="check"><input id="remember" type="checkbox" /> Zapamiętaj klucze na tym komputerze</label>
+      <p class="note" id="rememberHint"></p>
+    </form>
+    <p class="error" id="formError" role="alert" hidden></p>
+    <div id="accounts"></div>
+    <div class="row">
+      <button class="go" id="server" type="button">Szukaj na serwerze</button>
+      <button id="backup" type="button">Tylko obejrzyj duplikaty w backupie</button>
+    </div>
+    <p class="note" id="searchHint"></p>
+    <p class="error" id="searchError" role="alert" hidden></p>
+  </section>
+
+  <p id="progress" role="status" hidden></p>
+
+  <section id="results" hidden>
+    <h2>Krok 2. Zaznacz zdjęcia do połączenia</h2>
+    <p id="summary"></p>
+    <p id="saving"></p>
+    <div class="row" id="filters"></div>
+    <div class="row"><button id="all" type="button">Zaznacz wszystkie do połączenia</button></div>
+  </section>
+
+  <div id="list"></div>
+  <button id="more" type="button" hidden>Pokaż więcej</button>
+
+  <section id="finish" hidden>
+    <h2>Krok 3. Połącz pliki na serwerze</h2>
+    <p>Każde konto zachowa swoje zdjęcie, albumy i ulubione, ale dane będą na dysku tylko raz. Usunięcie zdjęcia na jednym koncie nie zabierze go drugiemu.</p>
+    <div class="box" id="needServer">
+      <p><strong>To jest podgląd z backupu.</strong> Żeby połączyć pliki na serwerze, program musi najpierw wyszukać je właśnie tam. Twoje zaznaczenia zostaną.</p>
+      <p id="needText"></p>
+      <div class="row"><button class="go" id="needGo" type="button"></button></div>
+    </div>
+    <div id="remote">
+      <form id="ssh">
+        <p>Zaloguj się przez SSH na serwer, na którym działa Immich. Jeśli masz Proxmoxa, podaj adres i użytkownika Proxmoxa. Kontener ze zdjęciami program znajdzie sam, także w Dockerze i Podmanie.</p>
+        <label for="address">Adres SSH</label>
+        <input id="address" placeholder="192.168.1.10" spellcheck="false" autocomplete="off" required />
+        <label for="user">Użytkownik</label>
+        <input id="user" placeholder="immich" spellcheck="false" autocomplete="off" required />
+        <label for="password">Hasło</label>
+        <input id="password" type="password" autocomplete="off" />
+        <details>
+          <summary>Mam klucz prywatny zamiast hasła</summary>
+          <label for="keyFile">Plik z kluczem na tym komputerze</label>
+          <input id="keyFile" placeholder="C:\Users\ja\.ssh\id_ed25519" spellcheck="false" autocomplete="off" />
+          <p>Jeśli klucz ma hasło, wpisz je w polu Hasło.</p>
+        </details>
+        <details>
+          <summary>Po co SSH i jaki użytkownik wystarczy</summary>
+          <p>Immich nie umie łączyć plików między kontami, więc program robi to na dysku serwera. Użytkownik musi mieć prawo zapisu w folderze zdjęć, a jeśli Immich jest w kontenerze, dostęp do kontenerów: root, członek grupy docker albo użytkownik z sudo bez hasła. Hasła program nie zapisuje.</p>
+        </details>
+        <div class="row"><button class="go" id="connect">Połącz się z serwerem</button></div>
+      </form>
+      <div class="box" id="trust" hidden>
+        <p>Program łączy się z tym serwerem pierwszy raz. Odcisk jego klucza:</p>
+        <p><code id="fingerprint"></code></p>
+        <p>Możesz go porównać, uruchamiając w konsoli serwera: <code id="how"></code></p>
+        <div class="row"><button class="go" id="trustYes" type="button">To mój serwer, połącz</button><button id="trustNo" type="button">Anuluj</button></div>
+      </div>
+      <div id="steps" hidden>
+        <p id="connected"></p>
+        <div class="row">
+          <button id="check" type="button">Sprawdź pliki, nic nie zmieniaj</button>
+          <button class="go" id="link" type="button">Połącz pliki</button>
+          <button id="undo" type="button">Cofnij połączenie</button>
+          <button id="otherServer" type="button">Zmień serwer</button>
+        </div>
+        <div class="box" id="confirm" hidden>
+          <p id="question"></p>
+          <div class="row"><button class="go" id="yes" type="button">Tak</button><button id="no" type="button">Anuluj</button></div>
+        </div>
+      </div>
+      <p class="error" id="sshError" role="alert" hidden></p>
+      <div class="box" id="places" hidden></div>
+      <div id="job" role="status" hidden>
+        <p id="jobText"></p>
+        <progress id="bar" aria-label="Postęp"></progress>
+        <details id="notes"><summary></summary><pre></pre></details>
+      </div>
+    </div>
+    <details id="manual">
+      <summary>Wolę uruchomić skrypt ręcznie</summary>
+      <ol>
+        <li>Zrób świeży backup Immicha.</li>
+        <li><a href="/_viewer/duplicates/script" download="polacz-duplikaty.sh">Pobierz skrypt polacz-duplikaty.sh</a> i skopiuj go na serwer.</li>
+        <li>Uruchom tam <code>sh polacz-duplikaty.sh</code>. Skrypt porówna pliki i napisze, co by zrobił, ale niczego nie zmieni.</li>
+        <li>Jeśli wynik się zgadza, uruchom <code>sh polacz-duplikaty.sh --polacz</code>. Cofa to <code>sh polacz-duplikaty.sh --cofnij</code>.</li>
+      </ol>
+      <p>Jeśli Immich działa w Dockerze, uruchom skrypt w jego kontenerze, bo tylko tam ścieżki plików się zgadzają.</p>
+    </details>
+  </section>
+  <div id="next" role="status" hidden><span><strong>Co teraz? </strong><span id="nextText"></span></span><button class="go" id="nextGo" type="button"></button></div>
+</main>
+<script>
+  try { new SharedWorker("/_viewer/alive.js"); } catch { new EventSource("/_viewer/alive"); }
+  const $ = (id) => document.getElementById(id);
+  const api = "/_viewer/duplicates/";
+  const el = (tag, props, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
+  const number = (n) => n.toLocaleString("pl");
+  const megabytes = (n) => (n >= 1e9 ? (n / 1e9).toLocaleString("pl", { maximumFractionDigits: 1 }) + " GB" : (n / 1e6).toLocaleString("pl", { maximumFractionDigits: 1 }) + " MB");
+  const date = (s) => (s ? new Date(s).toLocaleString("pl", { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" }) : "brak daty");
+  const names = { "": "Do decyzji", merge: "Do połączenia", skip: "Pominięte", joined: "Połączone" };
+  const kind = (g) => (g.joined ? "joined" : g.decision);
+  const step = 30;
+  let state = {}, trusted = "", groups = [], filter = "", limit = step, typed = false, polling = false;
+
+  async function call(action, body) {
+    let r;
+    try {
+      r = await fetch(api + action, body && { method: "POST", headers: { "X-Viewer": "1" }, body: JSON.stringify(body) });
+    } catch { throw new Error("Program nie odpowiada. Uruchom go ponownie."); }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message || "Błąd " + r.status);
+    return r.status === 204 ? null : r.json();
+  }
+  const error = (id, e) => { $(id).textContent = e ? e.message : ""; $(id).hidden = !e; };
+
+  async function refresh() {
+    const s = (state = await call("state"));
+    if (!typed && s.url) $("url").value = s.url;
+    if (!$("address").value) $("address").value = s.ssh.address || (s.url ? new URL(s.url).hostname : "");
+    if (!$("user").value) $("user").value = s.ssh.user;
+    $("accounts").replaceChildren(...s.accounts.map((a) => {
+      const remove = el("button", { type: "button", textContent: "Usuń", ariaLabel: "Usuń konto " + a.name });
+      remove.onclick = async () => { await call("remove", { id: a.id }).catch((e) => error("searchError", e)); refresh(); };
+      return el("div", { className: "account" }, el("span", {}, a.name, el("small", { textContent: a.email })), remove);
+    }));
+    $("remember").checked = s.remember;
+    $("rememberHint").textContent = (s.remember ? "Klucze są zapisane w zaszyfrowanej postaci. Można je odczytać tylko na Twoim koncie " + ({ windows: "Windows", darwin: "na tym Macu (hasło do nich jest w Pęku kluczy)" }[s.system] || "w tym systemie (hasło do nich jest w portfelu haseł)") + ". Odznaczenie usuwa je z dysku." : "Program pamięta klucze tylko do zamknięcia i nie zapisuje ich na dysku.")
+      + (s.unread ? " Części zapisanych kluczy nie da się tu odczytać, bo zapisało je inne konto albo inny komputer" + (s.system === "windows" ? "" : ", albo portfel haseł jest zablokowany") + ". Dodaj te konta jeszcze raz." : "");
+    keysLink();
+    $("server").disabled = s.running || s.accounts.length < 2;
+    $("searchHint").textContent = s.accounts.length < 2 ? "„Szukaj na serwerze” jest wygaszone, bo " + (s.accounts.length ? "dodane jest tylko jedno konto. Duplikatów szuka się między kontami, więc dodaj klucz API drugiego." : "nie ma jeszcze żadnego konta. Dodaj klucze API co najmniej dwóch.") + " Podgląd backupu działa bez kluczy, ale nie pozwala niczego połączyć." : "";
+    $("backup").disabled = s.running || !s.backup;
+    $("progress").hidden = !s.running;
+    $("progress").textContent = "Szukam duplikatów… Sprawdzone zdjęcia i filmy: " + number(s.checked);
+    if (s.message) error("searchError", new Error(s.message));
+    groups = s.found ? await call("groups") : [];
+    cards.clear();
+    $("results").hidden = !s.found;
+    $("summary").textContent = (s.source === "backup" ? "W otwartym backupie: " : "Na serwerze: ") + (groups.length ? "identyczne pliki na różnych kontach: " + number(groups.length) : "nie ma identycznych plików na różnych kontach");
+    render();
+    if (s.running && !polling) { polling = true; setTimeout(() => { polling = false; refresh().catch((e) => error("searchError", e)); }, 700); }
+  }
+
+  const saving = (gs) => gs.reduce((n, g) => n + g.copies.slice(1).reduce((m, c) => m + c.size, 0), 0);
+
+  const cards = new Map(); // kept, so that a decision does not load the pictures again
+  function card(g) {
+    let c = cards.get(g.checksum);
+    if (!c) cards.set(g.checksum, (c = build(g)));
+    c.querySelectorAll("button").forEach((b) => (b.ariaPressed = String(g.decision === b.value)));
+    return c;
+  }
+
+  function build(g) {
+    const copies = el("div", { className: "copies" }, ...g.copies.map((c) => {
+      const src = api + "thumbnail?id=" + encodeURIComponent(c.id);
+      const img = el("img", { loading: "lazy", alt: c.name, src });
+      const albums = el("small", { textContent: "Albumy: …" });
+      watch.observe(Object.assign(albums, { asset: c.id }));
+      return el("div", { className: "copy" },
+        el("a", { href: src + "&size=preview", target: "_blank", title: "Otwórz większy podgląd" }, img),
+        el("strong", { textContent: c.owner }),
+        el("small", { textContent: c.name + (c.type === "VIDEO" ? " (film)" : "") }),
+        el("small", { textContent: date(c.taken) + ", " + megabytes(c.size) }), albums);
+    }));
+    const buttons = el("div", { className: "row" }, ...[["merge", "Zaznacz do połączenia"], ["skip", "Pomiń"]].map(([value, text]) => {
+      const b = el("button", { type: "button", textContent: text, value });
+      b.onclick = () => decide([g], g.decision === value ? "" : value);
+      return b;
+    }));
+    buttons.hidden = g.joined;
+    return el("article", { className: "pair" }, copies, buttons);
+  }
+
+  const watch = new IntersectionObserver((entries) => entries.filter((e) => e.isIntersecting).forEach(async ({ target }) => {
+    watch.unobserve(target);
+    try {
+      const as = await call("albums?id=" + encodeURIComponent(target.asset));
+      target.textContent = as.length ? "Albumy: " + as.join(", ") : "W żadnym albumie";
+    } catch { target.textContent = "Nie udało się odczytać albumów"; }
+  }), { rootMargin: "200px" });
+
+  function render() {
+    const by = (d) => groups.filter((g) => kind(g) === d);
+    $("filters").replaceChildren(...Object.entries(names).filter(([d]) => d !== "joined" || by(d).length).map(([d, text]) => {
+      const b = el("button", { type: "button", textContent: text + ": " + number(by(d).length), ariaPressed: String(filter === d) });
+      b.onclick = () => { filter = d; limit = step; render(); };
+      return b;
+    }));
+    const merge = by("merge"), shown = by(filter);
+    $("saving").textContent = "Powtórzone dane: " + megabytes(saving(groups.filter((g) => !g.joined))) + ", oznaczone do połączenia: " + megabytes(saving(merge)) + ".";
+    $("saving").hidden = !groups.length;
+    $("filters").hidden = !groups.length;
+    $("all").hidden = !by("").length;
+    $("list").replaceChildren(...shown.slice(0, limit).map(card));
+    $("more").hidden = shown.length <= limit;
+    renderServer(merge);
+    renderNext(merge);
+  }
+
+  const go = (id, focus) => () => {
+    $(id).scrollIntoView({ behavior: "smooth", block: focus ? "center" : "start" });
+    if (focus) $(id).focus({ preventScroll: true });
+  };
+  // the one thing to do now: [text, button, action]
+  function next(merge) {
+    const { ssh, job } = state, n = state.accounts.length;
+    const find = $("key").value && n < 2 ? ["Klucz jest wpisany, ale konto nie jest jeszcze dodane. Kliknij „Dodaj konto”.", "Dodaj konto", () => $("form").requestSubmit()]
+      : n >= 2 ? ["Konta są dodane. Wyszukaj duplikaty na serwerze.", "Szukaj na serwerze", () => search("server")]
+      : [(n ? "Masz dodane jedno konto. Dodaj klucz API drugiego." : "Wpisz w kroku 1 adres Immicha i dodaj klucze API co najmniej dwóch kont."), n ? "Dodaj drugie konto" : "Dodaj konta", go(state.url || $("url").value ? "key" : "url", true)];
+    if (state.running || job?.running) return null;
+    if (state.source !== "server") return find;
+    if (!groups.length) return null;
+    if (!merge.length) return groups.some((g) => !kind(g)) ? ["Przejrzyj pary i zaznacz te, które chcesz połączyć. Na próbę wystarczą dwie.", "Pokaż pary", () => { filter = ""; render(); go("results")(); }] : null;
+    const marked = "Zaznaczone: " + number(merge.length) + ", na serwerze jeszcze osobno. ";
+    if (!ssh.connected) return [marked + "Połącz się z serwerem przez SSH.", "Wpisz dane SSH", $("trust").hidden ? go("address", true) : go("trust")];
+    if (state.places.length) return ["Wybierz, w którym miejscu działa Immich.", "Pokaż", go("places")];
+    if (!state.reviewed) return [marked + "Sprawdź pliki. To jeszcze niczego nie zmieni.", "Sprawdź pliki", () => { go("finish")(); run("check"); }];
+    return ["Pliki są sprawdzone. Zrób świeży backup i połącz je.", "Połącz pliki", () => { $("link").onclick(); go("confirm")(); }];
+  }
+  let marked = [];
+  function renderNext(merge = marked) {
+    marked = merge;
+    const x = next(merge);
+    $("next").hidden = !x;
+    if (!x) return;
+    [$("nextText").textContent, $("nextGo").textContent, $("nextGo").onclick] = x;
+    if (state.source === "backup") [$("needText").textContent, $("needGo").textContent, $("needGo").onclick] = x;
+  }
+  function keysLink() {
+    let u;
+    try { u = new URL(/:\/\//.test($("url").value) ? $("url").value.trim() : "http://" + $("url").value.trim()); } catch {}
+    const ok = u && /^https?:$/.test(u.protocol);
+    if (ok) $("keys").href = u.origin + "/user-settings?isOpen=api-keys"; else $("keys").removeAttribute("href");
+    $("keysHint").hidden = ok;
+  }
+
+  const jobNames = { check: "Sprawdzanie plików", link: "Łączenie plików", undo: "Rozdzielanie plików" };
+  function renderServer(merge) {
+    const { ssh, job } = state, server = state.source === "server";
+    $("finish").hidden = !merge.length && !ssh.joined && !ssh.connected;
+    $("needServer").hidden = server;
+    $("remote").hidden = !server && !ssh.joined && !ssh.connected;
+    $("ssh").hidden = ssh.connected || !$("trust").hidden;
+    $("steps").hidden = !ssh.connected;
+    $("connected").textContent = "Połączono: " + ssh.user + " na " + ssh.address + ". " + (state.place ? "Zdjęcia: " + state.place + "." : "Teraz kliknij „Sprawdź pliki”.");
+    $("places").hidden = !state.places.length;
+    $("places").replaceChildren(el("p", { textContent: "W którym miejscu działa Immich?" }), el("div", { className: "row" }, ...state.places.map((name, i) => {
+      const b = el("button", { type: "button", textContent: name });
+      b.onclick = async () => { try { await call("place", { place: i }); await refresh(); } catch (e) { error("sshError", e); } };
+      return b;
+    })));
+    const busy = !!job?.running;
+    for (const id of ["check", "link", "undo", "otherServer", "yes"]) $(id).disabled = busy;
+    if (!server || !merge.length) $("check").disabled = true;
+    if (!state.reviewed) $("link").disabled = true;
+    $("undo").hidden = !ssh.joined;
+    $("undo").textContent = "Cofnij połączenie: " + number(ssh.joined);
+    $("manual").hidden = !merge.length;
+    $("job").hidden = !job;
+    if (!job) return;
+    const n = (k) => number(job.counts[k] || 0);
+    $("bar").hidden = !busy; $("bar").max = job.total; $("bar").value = job.done;
+    $("jobText").className = job.message ? "error" : "";
+    $("jobText").textContent = busy ? jobNames[job.mode] + ": " + number(job.done) + " z " + number(job.total)
+      : job.message || {
+        check: "Sprawdzone, nic nie zostało zmienione. Do połączenia: " + n("ready") + ", już połączone: " + n("already") + ", pominięte: " + n("problem") + ". Do odzyskania: " + megabytes(job.bytes) + ".",
+        link: "Gotowe. Połączone: " + n("changed") + ", już wcześniej połączone: " + n("already") + ", pominięte: " + n("problem") + ". Odzyskane miejsce: " + megabytes(job.bytes) + ".",
+        undo: "Gotowe. Rozdzielone z powrotem: " + n("changed") + ", pominięte: " + n("problem") + ".",
+      }[job.mode];
+    $("notes").hidden = !job.notes.length;
+    $("notes").querySelector("summary").textContent = "Szczegóły pominiętych: " + number(job.notes.length);
+    $("notes").querySelector("pre").textContent = job.notes.join("\n");
+  }
+
+  async function follow() { // only the state, so that the pictures stay while the script works
+    try {
+      state = await call("state");
+      if (!state.job?.running) return refresh();
+      render();
+    } catch (e) { error("sshError", e); }
+    setTimeout(follow, 700);
+  }
+
+  async function connect(trust) {
+    error("sshError");
+    $("connect").disabled = $("trustYes").disabled = true;
+    try {
+      const r = await call("connect", { address: $("address").value, user: $("user").value, password: $("password").value, keyFile: $("keyFile").value, trust });
+      $("trust").hidden = !r;
+      if (r) {
+        trusted = r.unknown;
+        $("fingerprint").textContent = r.fingerprint;
+        $("how").textContent = "ssh-keygen -lf /etc/ssh/ssh_host_" + (r.type.includes("ed25519") ? "ed25519" : r.type.includes("ecdsa") ? "ecdsa" : "rsa") + "_key.pub";
+      } else $("password").value = "";
+      await refresh();
+    } catch (e) { $("trust").hidden = true; render(); error("sshError", e); }
+    $("connect").disabled = $("trustYes").disabled = false;
+  }
+
+  async function run(mode) {
+    error("sshError");
+    $("confirm").hidden = true;
+    try { await call("run", { mode }); await follow(); } catch (e) { error("sshError", e); await refresh(); }
+  }
+  function ask(mode, text) {
+    $("question").textContent = text;
+    $("yes").onclick = () => run(mode);
+    $("confirm").hidden = false;
+    $("no").focus();
+  }
+
+  async function decide(gs, decision) {
+    try {
+      await call("decide", { checksums: gs.map((g) => g.checksum), decision });
+      gs.forEach((g) => (g.decision = decision));
+      $("confirm").hidden = true;
+      state = await call("state");
+      error("searchError");
+    } catch (e) { error("searchError", e); $("searchError").scrollIntoView({ block: "center" }); }
+    const next = gs.length === 1 && cards.get(gs[0].checksum)?.nextElementSibling;
+    render();
+    if (next) next.querySelector("button").focus({ preventScroll: true });
+  }
+
+  async function search(source) {
+    error("searchError");
+    filter = ""; limit = step;
+    try { await call("search", { source }); await refresh(); } catch (e) { error("searchError", e); }
+  }
+
+  $("ssh").onsubmit = (e) => { e.preventDefault(); connect(""); };
+  $("trustYes").onclick = () => connect(trusted);
+  $("trustNo").onclick = () => { $("trust").hidden = true; render(); };
+  $("check").onclick = () => run("check");
+  $("link").onclick = () => ask("link", "To zmieni pliki na serwerze: " + number(groups.filter((g) => kind(g) === "merge").length) + " zdjęć i filmów będzie miało wspólne dane. Możesz to potem cofnąć. Czy masz świeży backup i chcesz je połączyć?");
+  $("undo").onclick = () => ask("undo", "Program zrobi z powrotem osobne kopie na serwerze. Potrzebne będzie na nie miejsce na dysku. Cofnąć?");
+  $("no").onclick = () => ($("confirm").hidden = true);
+  $("otherServer").onclick = async () => { try { await call("disconnect", {}); await refresh(); } catch (e) { error("sshError", e); } };
+  $("remember").onchange = async () => {
+    error("formError");
+    try { await call("remember", { remember: $("remember").checked }); } catch (e) { error("formError", e); }
+    refresh().catch((e) => error("formError", e));
+  };
+  $("key").oninput = () => renderNext();
+  $("url").oninput = () => { typed = true; keysLink(); };
+  $("server").onclick = () => search("server");
+  $("backup").onclick = () => search("backup");
+  $("all").onclick = () => decide(groups.filter((g) => !kind(g)), "merge");
+  $("more").onclick = () => { limit += step; render(); };
+  $("form").onsubmit = async (e) => {
+    e.preventDefault();
+    error("formError");
+    $("add").disabled = true;
+    const before = state.accounts?.length;
+    try {
+      await call("account", { url: $("url").value, key: $("key").value });
+      $("key").value = ""; typed = false;
+      await refresh();
+      if (before && state.accounts.length === before) error("formError", new Error("To klucz konta, które już jest na liście. Zaloguj się w Immichu na inne konto i utwórz klucz tam."));
+    } catch (x) { error("formError", x); }
+    $("add").disabled = false;
+  };
+  refresh().then(() => state.job?.running && follow()).catch((e) => error("searchError", e));
+</script>
+</html>

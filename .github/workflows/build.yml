@@ -24,11 +24,25 @@ jobs:
           diff go.sum "$GITHUB_WORKSPACE/go.sum" && diff -r vendor "$GITHUB_WORKSPACE/vendor"
       - run: npm install -g pnpm@12
       - run: ./web/build.sh
-      - run: go vet . && GOOS=windows go vet . && go test -race .
+      - run: go vet . && GOOS=windows go vet . && GOOS=darwin go vet . && go test -race .
       - run: go build -tags nodynamic -trimpath -ldflags "-s -w -H windowsgui -X main.version=$GITHUB_REF_NAME" -o BackupViewer.exe .
         env: { GOOS: windows, GOARCH: amd64 }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: BackupViewer, path: BackupViewer.exe }
+      - name: Build for Linux and macOS
+        run: |
+          for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64; do
+            GOOS=${target%-*} GOARCH=${target#*-} CGO_ENABLED=0 go build -tags nodynamic -trimpath \
+              -ldflags "-s -w -X main.version=$GITHUB_REF_NAME" -o "out/$target/BackupViewer" .
+          done
+          # a tar archive, because it keeps the permission to run the file
+          tar czf BackupViewer-linux-x64.tar.gz -C out/linux-amd64 BackupViewer
+          tar czf BackupViewer-linux-arm64.tar.gz -C out/linux-arm64 BackupViewer
+          tar cf darwin.tar -C out darwin-amd64 darwin-arm64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: BackupViewer-linux, path: BackupViewer-linux-*.tar.gz }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: darwin-parts, path: darwin.tar, retention-days: 1 }
       - name: Pack the source of this build, with the changed Immich interface
         run: |
           git ls-files -z > /tmp/files
@@ -42,6 +56,14 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: '1.26' }
+      - name: Encrypt and decrypt a key with Windows
+        shell: bash
+        run: |
+          mkdir -p web/dist && touch web/dist/index.html
+          go test -run TestSeal -v . | tee seal.txt
+          grep -q -- '--- PASS: TestSeal' seal.txt
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: BackupViewer }
       - name: Start the program beside a small backup and close it again
@@ -51,9 +73,62 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: windows-smoke, path: smoke/, if-no-files-found: ignore }
 
+  linux:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: '1.26' }
+      - run: sudo apt-get update && sudo apt-get install -y gnome-keyring dbus xdg-utils
+      - name: Encrypt and decrypt a key with GNOME Keyring
+        run: |
+          mkdir -p web/dist && touch web/dist/index.html
+          cat > /tmp/seal.sh <<'END'
+          printf test | gnome-keyring-daemon --unlock --components=secrets
+          go test -run TestSeal -v . | tee seal.txt
+          grep -q -- '--- PASS: TestSeal' seal.txt
+          END
+          dbus-run-session -- bash /tmp/seal.sh
+        env: { TEST_KEYRING: '1' }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: BackupViewer-linux }
+      - name: Start the program beside a small backup and close it again
+        run: |
+          tar xzf BackupViewer-linux-x64.tar.gz
+          printf '#!/bin/sh\nexec google-chrome --headless=new --no-sandbox --remote-debugging-port=0 --user-data-dir=/tmp/smoke-browser "$1"\n' > /tmp/browser
+          chmod +x /tmp/browser
+          BROWSER=/tmp/browser python3 .github/smoke.py BackupViewer
+
+  macos:
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: '1.26' }
+      - name: Encrypt and decrypt a key with the Keychain
+        run: |
+          mkdir -p web/dist && touch web/dist/index.html
+          go test -run TestSeal -v . | tee seal.txt
+          grep -q -- '--- PASS: TestSeal' seal.txt
+        env: { TEST_KEYRING: '1' }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: darwin-parts }
+      - name: Make one file for Intel and Apple processors
+        run: |
+          tar xf darwin.tar
+          lipo -create -output BackupViewer darwin-amd64/BackupViewer darwin-arm64/BackupViewer
+          codesign --force --sign - BackupViewer
+          tar czf BackupViewer-macos.tar.gz BackupViewer
+      - name: Start the program beside a small backup and close it again
+        run: python3 .github/smoke.py BackupViewer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: BackupViewer-macos, path: BackupViewer-macos.tar.gz }
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, windows]
+    needs: [build, windows, linux, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -62,11 +137,15 @@ jobs:
         with: { name: BackupViewer }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: BackupViewer-source }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: BackupViewer-linux }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: BackupViewer-macos }
       - name: Publish, or add the files to a release made on the GitHub page
         run: |
           if gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" BackupViewer.exe BackupViewer-source.tar.gz --clobber -R "$GITHUB_REPOSITORY"
+            gh release upload "$GITHUB_REF_NAME" BackupViewer.exe BackupViewer-*.tar.gz --clobber -R "$GITHUB_REPOSITORY"
           else
-            gh release create "$GITHUB_REF_NAME" BackupViewer.exe BackupViewer-source.tar.gz --generate-notes -R "$GITHUB_REPOSITORY"
+            gh release create "$GITHUB_REF_NAME" BackupViewer.exe BackupViewer-*.tar.gz --generate-notes -R "$GITHUB_REPOSITORY"
           fi
         env: { GH_TOKEN: '${{ github.token }}' }
