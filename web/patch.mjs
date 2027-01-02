@@ -86,8 +86,8 @@ edit('lib/components/timeline/actions/TimelineKeyboardActions.svelte', [
 edit(
   'lib/components/shared-components/side-bar/UserSidebar.svelte',
   [/\n  <NavbarItem\n    title=\{\$t\('sharing'\)\}[\s\S]*?\/>/g, ''],
-  [/\n  <NavbarItem title=\{\$t\('utilities'\)\}[^\n]*/g, '\n  <div data-sveltekit-reload><NavbarItem title="Duplikaty" href="/_viewer/duplicates" icon={mdiContentDuplicate} /><NavbarItem title="Kopia zapasowa" href="/_viewer/clone" icon={mdiContentSaveOutline} /></div>'],
-  ['    mdiFolderOutline,\n', '    mdiContentDuplicate,\n    mdiContentSaveOutline,\n    mdiFolderOutline,\n'],
+  [/\n  <NavbarItem title=\{\$t\('utilities'\)\}[^\n]*/g, '\n  <div data-sveltekit-reload><NavbarItem title="Duplikaty" href="/_viewer/duplicates" icon={mdiContentDuplicate} /><NavbarItem title="Zmiana właściciela" href="/_viewer/owner" icon={mdiAccountSwitchOutline} /><NavbarItem title="Kopia zapasowa" href="/_viewer/clone" icon={mdiContentSaveOutline} /></div>'],
+  ['    mdiFolderOutline,\n', '    mdiAccountSwitchOutline,\n    mdiContentDuplicate,\n    mdiContentSaveOutline,\n    mdiFolderOutline,\n'],
   [/(\n  )(<NavbarItem title=\{\$t\('locked_folder'\)\}[^\n]*)/g, '$1{#if auth.data?.pinCode}$1  $2$1{/if}'],
   ["import { getUserConfigQuery }", "import { getAuthStatusQuery } from '#lib/queries/auth.query.ts';\n  import { getUserConfigQuery }"],
   ['import { createPreloadedQuery }', 'import { createPreloadedQuery, createQuery }'],
