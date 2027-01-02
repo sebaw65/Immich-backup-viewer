@@ -333,7 +333,9 @@ func (s *Server) viewer(w http.ResponseWriter, r *http.Request, action string) {
 // alive stays open as long as a page is open; when the last one closes, the program ends.
 func (s *Server) alive(w http.ResponseWriter, r *http.Request) {
 	s.windows.Add(1)
-	s.opened.Store(true)
+	if !s.opened.Swap(true) {
+		logf("window opened")
+	}
 	defer s.windows.Add(-1)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")

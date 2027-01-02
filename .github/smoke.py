@@ -80,6 +80,8 @@ try:
     browser = "Safari" if mac else "chrome"
     p = start()
     check(wait(30, read_run), "started with a window")
+    # a cold Safari needs 10 s or more to load the page; closed before that, it never was a window for the program
+    check(wait(120, lambda: "window opened" in open(log, encoding="utf-8").read()), "page opened")
     time.sleep(15)
     check(p.poll() is None, "still running while the window is open")
     subprocess.run(["pkill", "-x", browser] if mac else ["pkill", "-f", "user-data-dir=/tmp/smoke-browser"], check=True)
