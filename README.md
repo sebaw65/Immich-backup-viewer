@@ -1,6 +1,6 @@
 # Backup Viewer for Immich
 
-Shows an [Immich](https://immich.app) backup (photo folders + database dump) in Immich's original interface. A single file for Windows, macOS or Linux; no server, Docker or Postgres needed. It can also find photos that several accounts store twice, in the backup or on a running Immich server, and copy the backup to several disks at once.
+Shows an [Immich](https://immich.app) backup (photo folders + database dump) in Immich's original interface. A single file for Windows, macOS or Linux; no server, Docker or Postgres needed. It can also find photos that several accounts store twice, in the backup or on a running Immich server, move photos from one account of a server to another, and copy the backup to several disks at once.
 
 ## Usage
 
@@ -77,6 +77,23 @@ sh link-duplicates.sh --undo   # splits them into separate copies again
 - The server changes only when you confirm joining or undoing. Searching and checking only read.
 - API keys stay in memory until the program is closed, unless you tick “Zapamiętaj klucze” (Remember keys). They are then saved encrypted for your account, so a copied file is useless on another computer: with DPAPI on Windows, and with a key kept in the Keychain on macOS or in the password store on Linux (Secret Service: GNOME Keyring, KWallet, KeePassXC). On a Linux without a password store the keys are not saved. Other programs that run under your account could still decrypt them. The SSH password is never saved. `BackupViewer-data\duplicates.json` keeps the addresses, the SSH user name, the server's public key, your decisions and the list of joined files. On the first connection, compare the fingerprint of the server's key; the program refuses to log in if the key changes later.
 
+## Changing the owner of photos
+
+The “Zmiana właściciela” (Change owner) button in the sidebar, also linked on the start page, moves photos and videos from one account of a running Immich server to another, for example from a family account to your own:
+
+1. Add an API key for both accounts. Permissions: `user.read`, `asset.read`, `asset.view`, `asset.download`, `asset.upload`, `asset.delete`, `album.read`, `person.read`.
+2. Choose the photos by date, camera, album, person or type, and mark all of them or single ones.
+3. Click “Przenieś zaznaczone” (Move) and confirm. “Cofnij ostatnie przeniesienie” (Undo) takes the last move back.
+
+Immich cannot change the owner of a photo, so the program does it through Immich's own API and needs no SSH: it uploads the original to the other account, checks that Immich has received exactly the same file, and only then moves the old photo to the trash of its account. Files pass through the computer that runs the program and are not saved there.
+
+- Kept: the original file, date, description, place, rating, tags, favorite, archive and the video part of live photos.
+- Lost: albums of the old account, names of people, comments, stacks, and crops or rotations made in Immich. The other account recognizes faces anew.
+- If the other account already has the same file, nothing is uploaded; its entry stays as it is, and the old photo goes to the trash.
+- Undo works until the trash of the old account is emptied, by default after 30 days. Until then the moved photos take up twice the space. The program refuses to move anything when the trash is turned off on the server.
+- Photos in the locked folder, the trash and external libraries are left alone.
+- `BackupViewer-data\owner-moves.jsonl` lists what was moved, so that it can be undone later.
+
 ## Building
 
 Needed: Go 1.26+, Node 24+, pnpm, git and bash (Git Bash on Windows).
@@ -97,6 +114,7 @@ For working on the code: `go run . -dir /path/to/backup -no-window` prints the a
 | `paths.go` | looks for the backup and turns server paths into files on the drive |
 | `api.go`, `media.go` | answer the web app the way the Immich server does, read only |
 | `duplicates.go`, `duplicates.html` | the duplicates page: reads from the server or the backup, saves decisions |
+| `owner.go`, `owner.html` | the owner page: moves photos between accounts through the Immich API |
 | `clone.go`, `clone.html`, `disks_*.go` | the copy page: checks and copies a folder to several places |
 | `ssh.go`, `find-photos.sh`, `link-duplicates.sh` | finding the photos on the server over SSH, and the script that joins them |
 | `seal_*.go` | encrypts the saved API keys with the help of the system |

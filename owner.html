@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="pl">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Zmiana właściciela - Backup Viewer for Immich</title>
+<link rel="icon" href="/_viewer/icon.svg" />
+<style>
+  :root { color-scheme: light dark; --bg: #f7f7f8; --card: #fff; --fg: #1c1d22; --dim: #62646e; --line: #d9dae0; --accent: #4250af; --on: #fff; --bad: #b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0a0a0a; --card: #18191d; --fg: #eceef4; --dim: #9fa2ae; --line: #34363e; --accent: #acc0fa; --on: #10142a; --bad: #ffb4ab; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px; background: var(--bg); color: var(--fg); font: 16px/1.5 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 1000px; margin: 0 auto; display: grid; gap: 16px; }
+  section { min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 24px; }
+  h1 { font-size: 24px; line-height: 1.3; margin: 8px 0 0; }
+  h2 { font-size: 18px; margin: 0 0 8px; }
+  p { margin: 0 0 12px; color: var(--dim); overflow-wrap: anywhere; }
+  a { color: var(--accent); }
+  label { display: block; margin: 12px 0 4px; font-weight: 600; }
+  .check { display: flex; gap: 8px; align-items: center; font-weight: 400; cursor: pointer; }
+  .check input { width: 18px; height: 18px; margin: 0; }
+  input, select { width: 100%; padding: 10px 12px; font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+  button, .button { display: inline-block; padding: 8px 18px; font: inherit; font-weight: 600; cursor: pointer; text-decoration: none; color: var(--accent); background: none; border: 1px solid var(--line); border-radius: 999px; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .go, [aria-pressed="true"] { background: var(--accent); color: var(--on); border-color: var(--accent); }
+  input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 16px; }
+  .account { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-top: 8px; padding: 10px 16px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
+  .error { color: var(--bad); margin: 12px 0 0; }
+  code { padding: 2px 6px; white-space: nowrap; background: var(--bg); border-radius: 6px; }
+  ol { margin: 0; padding-left: 24px; }
+  li { margin-bottom: 8px; }
+  .box { margin-top: 16px; padding: 16px; background: var(--bg); border: 1px solid var(--accent); border-radius: 12px; }
+  details { margin-top: 16px; }
+  details p { margin: 8px 0 0; }
+  .note { margin: 12px 0 0; font-size: 14px; }
+  summary { cursor: pointer; color: var(--accent); }
+  details ol { margin-top: 12px; }
+  pre { max-height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+  progress { width: 100%; height: 8px; accent-color: var(--accent); }
+
+  .account small { display: block; color: var(--dim); overflow-wrap: anywhere; }
+  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 16px; }
+  #list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  .photo { position: relative; min-width: 0; margin: 0; font-weight: 400; cursor: pointer; }
+  .photo img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+  .photo input { position: absolute; top: 10px; left: 10px; width: 22px; height: 22px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+  .photo:has(:checked) img { outline: 3px solid var(--accent); }
+  .photo small { display: block; margin-top: 4px; color: var(--dim); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  [hidden] { display: none !important; }
+</style>
+<main>
+  <header>
+    <a href="/">Wróć do zdjęć</a>
+    <h1>Zmiana właściciela zdjęć</h1>
+    <p>Przenosi zdjęcia i filmy z jednego konta Immicha na drugie, na przykład z konta rodzinnego na Twoje. Działa na serwerze, a nie w backupie. Wybieranie i wyszukiwanie niczego nie zmienia.</p>
+  </header>
+
+  <section>
+    <h2>Krok 1. Dodaj oba konta</h2>
+    <p>Potrzebny jest klucz API konta, z którego zabierasz zdjęcia, i konta, które ma je dostać. Konta są wspólne ze stroną <a href="/_viewer/duplicates">Duplikaty</a>, ale tu klucze potrzebują więcej uprawnień.</p>
+    <form id="form">
+      <label for="url">Adres serwera</label>
+      <input id="url" placeholder="http://192.168.1.10:2283" spellcheck="false" autocomplete="off" required />
+      <details id="help">
+        <summary>Skąd wziąć klucz API</summary>
+        <ol>
+          <li><a id="keys" target="_blank" rel="noreferrer">Otwórz klucze API w Immichu</a> <span id="keysHint">(najpierw wpisz wyżej adres serwera)</span> i zaloguj się na konto, które chcesz dodać. Ta strona jest też w Immichu pod: Ustawienia konta, Klucze API.</li>
+          <li>Kliknij „Nowy Klucz API” i wpisz dowolną nazwę, na przykład „zmiana właściciela”.</li>
+          <li>Zaznacz uprawnienia <code>user.read</code>, <code>asset.read</code>, <code>asset.view</code>, <code>asset.download</code>, <code>asset.upload</code>, <code>asset.delete</code>, <code>album.read</code> i <code>person.read</code>, a potem kliknij „Utwórz”.</li>
+          <li>Skopiuj klucz, bo Immich pokaże go tylko raz. Wklej go niżej i kliknij „Dodaj konto”.</li>
+          <li>Wyloguj się w Immichu i zrób to samo dla drugiego konta.</li>
+        </ol>
+        <p>Jeśli konto jest już na liście, ale ma stary klucz bez tych uprawnień, po prostu dodaj je jeszcze raz z nowym.</p>
+      </details>
+      <label for="key">Klucz API konta</label>
+      <input id="key" type="password" spellcheck="false" autocomplete="off" required />
+      <div class="row"><button id="add">Dodaj konto</button></div>
+      <label class="check"><input id="remember" type="checkbox" /> Zapamiętaj klucze na tym komputerze (zaszyfrowane)</label>
+    </form>
+    <p class="error" id="formError" role="alert" hidden></p>
+    <div id="accounts"></div>
+  </section>
+
+  <section id="choose" hidden>
+    <h2>Krok 2. Wybierz zdjęcia</h2>
+    <form id="search">
+      <div class="fields">
+        <div><label for="from">Zabierz z konta</label><select id="from"></select></div>
+        <div><label for="to">Daj na konto</label><select id="to"></select></div>
+      </div>
+      <p class="note">Możesz zawęzić wybór. Puste pola znaczą: wszystkie.</p>
+      <div class="fields">
+        <div><label for="after">Zrobione od</label><input id="after" type="date" /></div>
+        <div><label for="before">Zrobione do</label><input id="before" type="date" /></div>
+        <div><label for="camera">Aparat lub telefon</label><select id="camera"></select></div>
+        <div><label for="album">Album</label><select id="album"></select></div>
+        <div><label for="person">Osoba na zdjęciu</label><select id="person"></select></div>
+        <div><label for="type">Rodzaj</label><select id="type"><option value="">Wszystkie</option><option value="IMAGE">Zdjęcia</option><option value="VIDEO">Filmy</option></select></div>
+      </div>
+      <p class="note" id="locked" hidden></p>
+      <div class="row"><button class="go" id="find">Pokaż zdjęcia</button><span id="searching" role="status"></span></div>
+    </form>
+    <p class="error" id="searchError" role="alert" hidden></p>
+    <div id="found" hidden>
+      <p class="note" id="summary" role="status"></p>
+      <div class="row"><button id="all" type="button">Zaznacz wszystkie</button><button id="none" type="button">Odznacz wszystkie</button></div>
+    </div>
+  </section>
+
+  <div id="list"></div>
+  <button id="more" type="button" hidden>Pokaż więcej</button>
+
+  <section id="finish" hidden>
+    <h2>Krok 3. Przenieś</h2>
+    <p>Program wysyła oryginał na nowe konto, sprawdza, czy dotarł identyczny plik, i dopiero wtedy przenosi stare zdjęcie do kosza.</p>
+    <details>
+      <summary>Co zostaje, a co nie przechodzi</summary>
+      <p>Zostają: oryginalny plik, data, opis, miejsce, ocena, tagi, ulubione, archiwum i ruchome zdjęcia.</p>
+      <p>Nie przechodzą: albumy starego konta, imiona osób, komentarze, stosy oraz kadrowanie i obrót zrobione w Immichu. Twarze Immich rozpozna na nowym koncie od początku.</p>
+      <p>Jeśli nowe konto ma już taki sam plik, program nie wysyła go drugi raz (a jeśli był tam w koszu, przywraca go). Zostawia tam dane, które już są, a stare zdjęcie przenosi do kosza.</p>
+      <p>Dopóki kosz starego konta nie jest opróżniony, przeniesione zdjęcia zajmują na serwerze dwa razy tyle miejsca.</p>
+    </details>
+    <div class="row">
+      <button class="go" id="move" type="button">Przenieś zaznaczone</button>
+      <button id="undo" type="button" hidden></button>
+      <button id="stop" type="button" hidden>Zatrzymaj</button>
+    </div>
+    <div class="box" id="confirm" hidden>
+      <p id="question"></p>
+      <div class="row"><button class="go" id="yes" type="button">Tak</button><button id="no" type="button">Anuluj</button></div>
+    </div>
+    <p class="error" id="jobError" role="alert" hidden></p>
+    <div class="box" id="job" role="status" hidden>
+      <p id="jobText"></p>
+      <progress id="bar" aria-label="Postęp"></progress>
+      <details id="notes"><summary></summary><pre></pre></details>
+    </div>
+  </section>
+</main>
+<script>
+  try { new SharedWorker("/_viewer/alive.js"); } catch { new EventSource("/_viewer/alive"); }
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, props, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
+  const number = (n) => n.toLocaleString("pl");
+  const size = (n) => (n >= 1e9 ? (n / 1e9).toLocaleString("pl", { maximumFractionDigits: 1 }) + " GB" : (n / 1e6).toLocaleString("pl", { maximumFractionDigits: 1 }) + " MB");
+  const date = (s) => (s ? new Date(s).toLocaleString("pl", { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" }) : "brak daty");
+  const step = 120;
+  let accounts = [], owner = {}, photos = [], chosen = new Set(), limit = step, typed = false, asked = null, loadedFrom = "", shownFrom = "", wasRunning = false;
+
+  async function call(action, body) {
+    let r;
+    try {
+      r = await fetch("/_viewer/" + action, body && { method: "POST", headers: { "X-Viewer": "1" }, body: JSON.stringify(body) });
+    } catch { throw new Error("Program nie odpowiada. Uruchom go ponownie."); }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message || "Błąd " + r.status);
+    return r.status === 204 ? null : r.json();
+  }
+  const error = (id, e) => { $(id).textContent = e ? e.message : ""; $(id).hidden = !e; };
+  const nameOf = (id) => accounts.find((a) => a.id === id)?.name || "nieznane konto";
+  const fill = (id, list, first) => {
+    const old = $(id).value;
+    $(id).replaceChildren(...(first ? [el("option", { value: "", textContent: first })] : []), ...list.map((x) => el("option", { value: x.id, textContent: x.name })));
+    if (list.some((x) => x.id === old)) $(id).value = old;
+  };
+
+  async function refreshAccounts() {
+    const s = await call("duplicates/state");
+    accounts = s.accounts;
+    if (!typed && s.url) $("url").value = s.url;
+    $("remember").checked = s.remember;
+    $("accounts").replaceChildren(...accounts.map((a) => {
+      const remove = el("button", { type: "button", textContent: "Usuń", ariaLabel: "Usuń konto " + a.name });
+      remove.onclick = async () => { await call("duplicates/remove", { id: a.id }).catch((e) => error("formError", e)); await refreshAccounts(); await refreshJob(); };
+      return el("div", { className: "account" }, el("span", {}, a.name, el("small", { textContent: a.email })), remove);
+    }));
+    $("help").open = accounts.length < 2;
+    $("choose").hidden = accounts.length < 2;
+    fill("from", accounts);
+    fill("to", accounts);
+    if ($("to").value === $("from").value && accounts.length > 1) $("to").value = accounts.find((a) => a.id !== $("from").value).id;
+    if (!accounts.some((a) => a.id === shownFrom)) clear();
+    keysLink();
+    await loadFilters();
+  }
+
+  async function loadFilters(again) {
+    const from = $("from").value;
+    if (accounts.length < 2 || (!again && from === loadedFrom)) return;
+    loadedFrom = from;
+    for (const id of ["album", "person", "camera"]) fill(id, [], "Wszystkie");
+    $("locked").hidden = true;
+    try {
+      const f = await call("owner/filters", { from });
+      if ($("from").value !== from) return;
+      fill("album", f.albums, "Wszystkie");
+      fill("person", f.people, "Wszystkie");
+      fill("camera", f.cameras, "Wszystkie");
+      $("locked").hidden = !f.locked.length;
+      $("locked").textContent = "Klucz tego konta nie ma uprawnień: " + f.locked.join(", ") + ", dlatego część list jest pusta.";
+    } catch (e) { loadedFrom = ""; error("searchError", e); }
+  }
+
+  function clear() {
+    photos = []; chosen = new Set(); limit = step; shownFrom = "";
+    $("found").hidden = true;
+    $("list").replaceChildren();
+    $("more").hidden = true;
+    $("confirm").hidden = true;
+    count();
+  }
+
+  function card(p) {
+    const src = "/_viewer/owner/thumbnail?id=" + encodeURIComponent(p.id);
+    const box = el("input", { type: "checkbox", checked: chosen.has(p.id), ariaLabel: p.name });
+    box.onchange = () => { box.checked ? chosen.add(p.id) : chosen.delete(p.id); count(); };
+    return el("label", { className: "photo", title: p.name }, el("img", { loading: "lazy", alt: "", src }), box,
+      el("small", { textContent: (p.type === "VIDEO" ? "Film, " : "") + date(p.taken) }));
+  }
+  function draw() {
+    $("list").append(...photos.slice($("list").children.length, limit).map(card));
+    $("more").hidden = photos.length <= limit;
+    $("more").textContent = "Pokaż więcej, zostało " + number(Math.max(0, photos.length - limit));
+    count();
+  }
+  function mark(on) {
+    chosen = new Set(on ? photos.map((p) => p.id) : []);
+    document.querySelectorAll(".photo input").forEach((b) => (b.checked = on));
+    count();
+  }
+  const bytes = () => photos.reduce((n, p) => n + (chosen.has(p.id) ? p.size : 0), 0);
+  function count() {
+    const busy = !!owner.job?.running;
+    $("summary").textContent = photos.length ? "Znalezione: " + number(photos.length) + ". Zaznaczone: " + number(chosen.size) + (chosen.size ? " (" + size(bytes()) + ")" : "") + "." : "To konto nie ma takich zdjęć.";
+    $("all").hidden = $("none").hidden = !photos.length;
+    $("finish").hidden = !photos.length && !owner.undo && !owner.job;
+    $("move").textContent = "Przenieś zaznaczone: " + number(chosen.size);
+    $("move").hidden = busy || !photos.length;
+    $("move").disabled = !chosen.size;
+    $("undo").hidden = busy || !owner.undo;
+    $("undo").textContent = "Cofnij ostatnie przeniesienie: " + number(owner.undo || 0);
+    $("stop").hidden = !busy;
+    $("find").disabled = busy;
+  }
+
+  async function refreshJob() {
+    owner = await call("owner/state");
+    const j = owner.job;
+    count();
+    $("job").hidden = !j;
+    if (j) {
+      const n = (k) => number(j.counts[k] || 0), busy = j.running;
+      $("bar").hidden = !busy; $("bar").max = j.total; $("bar").value = j.done;
+      $("jobText").textContent = busy ? (j.mode === "undo" ? "Cofanie: " : "Przenoszenie: ") + number(j.done) + " z " + number(j.total) + ". Możesz zamknąć okno, program dokończy pracę."
+        : (j.message ? j.message + " " : "Gotowe. ") + (j.mode === "undo" ? "Wróciły na stare konto: " + n("moved") + ", nie udało się: " + n("problem") + "."
+          : "Przeniesione: " + n("moved") + ", były już na nowym koncie, więc tylko trafiły do kosza starego: " + n("existed") + ", pominięte: " + n("problem") + "." + (j.done < j.total ? " Nietknięte: " + number(j.total - j.done) + ". Żeby dokończyć, wyszukaj zdjęcia jeszcze raz." : ""));
+      $("notes").hidden = !j.notes.length;
+      $("notes").querySelector("summary").textContent = "Szczegóły: " + number(j.notes.length);
+      $("notes").querySelector("pre").textContent = j.notes.join("\n");
+      if (busy) { wasRunning = true; setTimeout(() => refreshJob().catch((e) => error("jobError", e)), 700); }
+      else if (wasRunning) { // what was found is out of date now
+        wasRunning = false;
+        $("stop").disabled = false;
+        clear();
+        $("job").scrollIntoView({ block: "center" });
+      }
+    }
+  }
+
+  function ask(text, go) {
+    $("question").textContent = text;
+    asked = go;
+    $("confirm").hidden = false;
+    $("no").focus();
+  }
+  async function start(action, body) {
+    $("confirm").hidden = true;
+    error("jobError");
+    try { await call(action, body); wasRunning = true; await refreshJob(); } catch (e) { error("jobError", e); }
+  }
+
+  function keysLink() {
+    let u;
+    try { u = new URL(/:\/\//.test($("url").value) ? $("url").value.trim() : "http://" + $("url").value.trim()); } catch {}
+    const ok = u && /^https?:$/.test(u.protocol);
+    if (ok) $("keys").href = u.origin + "/user-settings?isOpen=api-keys"; else $("keys").removeAttribute("href");
+    $("keysHint").hidden = ok;
+  }
+
+  $("url").oninput = () => { typed = true; keysLink(); };
+  $("form").onsubmit = async (e) => {
+    e.preventDefault();
+    error("formError");
+    $("add").disabled = true;
+    try {
+      await call("duplicates/account", { url: $("url").value, key: $("key").value });
+      $("key").value = ""; typed = false; loadedFrom = "";
+      await refreshAccounts();
+    } catch (x) { error("formError", x); }
+    $("add").disabled = false;
+  };
+  $("remember").onchange = async () => {
+    error("formError");
+    try { await call("duplicates/remember", { remember: $("remember").checked }); } catch (e) { error("formError", e); $("remember").checked = !$("remember").checked; }
+  };
+  $("from").onchange = () => {
+    if ($("to").value === $("from").value) $("to").value = accounts.find((a) => a.id !== $("from").value).id;
+    clear(); error("searchError"); loadFilters();
+  };
+  $("to").onchange = () => { $("confirm").hidden = true; };
+  $("search").onsubmit = async (e) => {
+    e.preventDefault();
+    error("searchError");
+    clear();
+    $("find").disabled = true;
+    $("searching").textContent = "Szukam zdjęć…";
+    const q = Object.fromEntries(["from", "album", "person", "camera", "type", "after", "before"].map((id) => [id, $(id).value]));
+    try {
+      const found = await call("owner/find", q);
+      if (q.from === $("from").value) { photos = found; shownFrom = q.from; $("found").hidden = false; draw(); }
+    } catch (x) { error("searchError", x); }
+    $("searching").textContent = "";
+    $("find").disabled = false;
+  };
+  $("all").onclick = () => mark(true);
+  $("none").onclick = () => mark(false);
+  $("more").onclick = () => { limit += step; draw(); };
+  $("move").onclick = async () => {
+    error("jobError");
+    const body = { from: shownFrom, to: $("to").value, ids: [...chosen] };
+    if (body.from === body.to) return error("jobError", new Error("Wybierz dwa różne konta"));
+    try {
+      const { days } = await call("owner/trash", { from: body.from });
+      ask("Przenieść zdjęcia i filmy: " + number(body.ids.length) + " (" + size(bytes()) + ") z konta " + nameOf(body.from) + " na konto " + nameOf(body.to) + "? Znikną z konta " + nameOf(body.from) + ", a stare wpisy przez " + number(days) + " dni będą w jego koszu. Do tego czasu możesz to cofnąć.", () => start("owner/move", body));
+    } catch (e) { error("jobError", e); }
+  };
+  $("undo").onclick = () => ask("Cofnąć ostatnie przeniesienie? Zdjęcia wrócą z kosza na konto " + nameOf(owner.undoFrom) + ", a ich nowe kopie trafią do kosza konta " + nameOf(owner.undoTo) + ".", () => start("owner/undo", {}));
+  $("stop").onclick = () => { $("stop").disabled = true; call("owner/stop", {}).catch((e) => error("jobError", e)); };
+  $("yes").onclick = () => asked?.();
+  $("no").onclick = () => ($("confirm").hidden = true);
+  refreshAccounts().then(refreshJob).catch((e) => error("formError", e));
+</script>
+</html>

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -253,10 +254,26 @@ func immichRequest(ctx context.Context, base, key, method, path string, body any
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	res, err := immichClient.Do(req)
+	return immichDo(immichClient, req)
+}
+
+// immichError is an answer from Immich that refuses a request. Other errors mean that there was no answer.
+type immichError struct {
+	code   int
+	text   string
+	detail string // Immich's own words, in English
+}
+
+func (e immichError) Error() string { return e.text }
+
+func immichDo(client *http.Client, req *http.Request) (*http.Response, error) {
+	res, err := client.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
+		if ctx := req.Context(); ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if errors.Is(err, errDamaged) {
+			return nil, errDamaged
 		}
 		logf("immich: %v", err)
 		var ne net.Error
@@ -270,19 +287,38 @@ func immichRequest(ctx context.Context, base, key, method, path string, body any
 	}
 	text, _ := io.ReadAll(io.LimitReader(res.Body, 1000))
 	res.Body.Close()
-	logf("immich: %s %s: %d %s", method, path, res.StatusCode, text)
+	logf("immich: %s %s: %d %s", req.Method, req.URL.Path, res.StatusCode, text)
+	var said struct{ Message any } // a text or a list of texts
+	json.Unmarshal(text, &said)
+	refuse := func(format string, args ...any) (*http.Response, error) {
+		e := immichError{code: res.StatusCode, text: fmt.Sprintf(format, args...)}
+		if said.Message != nil {
+			e.detail = fmt.Sprint(said.Message)
+		}
+		return nil, e
+	}
+	if bytes.Contains(text, []byte("Quota has been exceeded")) {
+		return nil, immichError{code: http.StatusInsufficientStorage, text: "Konto, które ma dostać zdjęcia, nie ma już miejsca w swoim limicie (quota)"}
+	}
 	switch res.StatusCode {
 	case 301, 302, 303, 307, 308:
-		return nil, fmt.Errorf("Serwer przekierowuje na inny adres (%s). Wpisz od razu ten docelowy.", res.Header.Get("Location"))
+		return refuse("Serwer przekierowuje na inny adres (%s). Wpisz od razu ten docelowy.", res.Header.Get("Location"))
 	case 401:
-		return nil, errors.New("Serwer nie przyjął klucza API")
+		return refuse("Serwer nie przyjął klucza API")
 	case 403:
-		return nil, errors.New("Klucz API nie ma potrzebnych uprawnień: user.read, asset.read, asset.view i album.read")
+		if m := missingPermission.FindSubmatch(text); m != nil {
+			return refuse("Klucz API nie ma uprawnienia %s", m[1])
+		}
+		return refuse("Klucz API nie ma potrzebnych uprawnień: user.read, asset.read, asset.view i album.read")
 	case 404:
-		return nil, errors.New("Pod tym adresem nie ma Immicha")
+		return refuse("Pod tym adresem nie ma Immicha")
+	case 413:
+		return refuse("Plik jest za duży dla serwera pośredniczącego (proxy) przed Immichem. Podaj adres, który prowadzi prosto do Immicha.")
 	}
-	return nil, fmt.Errorf("Serwer Immich odpowiedział błędem %d", res.StatusCode)
+	return refuse("Serwer Immich odpowiedział błędem %d", res.StatusCode)
 }
+
+var missingPermission = regexp.MustCompile(`Missing required permission: ([A-Za-z.]+)`)
 
 func immichJSON(ctx context.Context, base, key, method, path string, body, out any) error {
 	res, err := immichRequest(ctx, base, key, method, path, body)
@@ -308,14 +344,17 @@ type serverAsset struct {
 
 // serverPage reads one page of an account's photos. next is 0 after the last one.
 func serverPage(ctx context.Context, base string, a *account, visibility string, page, size int) (items []serverAsset, next int, err error) {
+	return searchPage(ctx, base, a, M{"page": page, "size": size, "visibility": visibility, "withExif": true, "withStacked": true})
+}
+
+func searchPage(ctx context.Context, base string, a *account, query M) (items []serverAsset, next int, err error) {
 	var r struct {
 		Assets struct {
 			Items    []serverAsset
 			NextPage *string
 		}
 	}
-	err = immichJSON(ctx, base, a.key, http.MethodPost, "search/metadata",
-		M{"page": page, "size": size, "visibility": visibility, "withExif": true, "withStacked": true}, &r)
+	err = immichJSON(ctx, base, a.key, http.MethodPost, "search/metadata", query, &r)
 	if err == nil && r.Assets.NextPage != nil {
 		next, _ = strconv.Atoi(*r.Assets.NextPage)
 	}
@@ -946,24 +985,7 @@ func (s *Server) duplicatesAPI(w http.ResponseWriter, r *http.Request, action st
 			v.thumbnail(w, r, v.library.byID[c.ID])
 			return
 		}
-		size := "thumbnail"
-		if r.URL.Query().Get("size") == "preview" {
-			size = "preview"
-		}
-		res, err := immichRequest(r.Context(), base, c.account.key, http.MethodGet, "assets/"+url.PathEscape(c.ID)+"/thumbnail?size="+size, nil)
-		if err != nil {
-			fail(w, 502, err.Error())
-			return
-		}
-		defer res.Body.Close()
-		ct := res.Header.Get("Content-Type")
-		if !strings.HasPrefix(ct, "image/") || strings.HasPrefix(ct, "image/svg") {
-			fail(w, 502, "Serwer nie zwrócił obrazu")
-			return
-		}
-		w.Header().Set("Content-Type", ct)
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		io.Copy(w, res.Body)
+		serverThumbnail(w, r, base, c.account.key, c.ID)
 	case action == "script":
 		d := s.lockDuplicates()
 		pairs := mergePairs(d.groups)
@@ -978,4 +1000,27 @@ func (s *Server) duplicatesAPI(w http.ResponseWriter, r *http.Request, action st
 	default:
 		fail(w, 404, "Nie znaleziono")
 	}
+}
+
+// serverThumbnail passes on a picture from the Immich server.
+func serverThumbnail(w http.ResponseWriter, r *http.Request, base, key, id string) {
+	size := "thumbnail"
+	if r.URL.Query().Get("size") == "preview" {
+		size = "preview"
+	}
+	res, err := immichRequest(r.Context(), base, key, http.MethodGet, "assets/"+url.PathEscape(id)+"/thumbnail?size="+size, nil)
+	if err != nil {
+		fail(w, 502, err.Error())
+		return
+	}
+	defer res.Body.Close()
+	ct := res.Header.Get("Content-Type")
+	if !strings.HasPrefix(ct, "image/") || strings.HasPrefix(ct, "image/svg") {
+		fail(w, 502, "Serwer nie zwrócił obrazu")
+		return
+	}
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	io.Copy(w, res.Body)
 }
