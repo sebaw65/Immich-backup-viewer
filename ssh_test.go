@@ -238,15 +238,15 @@ func TestPlaces(t *testing.T) {
 		"@place|sudo -n|101|docker|def|immich / server|1|1|9:6", "@place||1;reboot|||x|3|3|7:7", "@place||1|docker|$(x)|y|3|3|7:8", "@end",
 	})
 	want := []string{
-		"exec sudo -n env BACKUP_VIEWER_REPORT=1 sh -s -- --polacz'",
-		"exec sudo -n docker exec -i abc123 env BACKUP_VIEWER_REPORT=1 sh -s -- --polacz'",
-		"exec sudo -n pct exec 101 -- docker exec -i def env BACKUP_VIEWER_REPORT=1 sh -s -- --polacz'",
+		"exec sudo -n env BACKUP_VIEWER_REPORT=1 sh -s -- --link'",
+		"exec sudo -n docker exec -i abc123 env BACKUP_VIEWER_REPORT=1 sh -s -- --link'",
+		"exec sudo -n pct exec 101 -- docker exec -i def env BACKUP_VIEWER_REPORT=1 sh -s -- --link'",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("%+v", got)
 	}
 	for i, p := range got {
-		if c := p.command("--polacz"); !strings.HasSuffix(c, want[i]) {
+		if c := p.command("--link"); !strings.HasSuffix(c, want[i]) {
 			t.Error(c)
 		}
 	}

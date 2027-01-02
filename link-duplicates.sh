@@ -9,12 +9,12 @@ export LC_ALL=C
 mode=check
 case "${1-}" in
   '') ;;
-  --polacz) mode=link ;;
-  --cofnij) mode=undo ;;
+  --link) mode=link ;;
+  --undo) mode=undo ;;
   *)
-    echo "Użycie: sh $0             sprawdza pliki i niczego nie zmienia"
-    echo "        sh $0 --polacz    łączy identyczne pliki"
-    echo "        sh $0 --cofnij    rozdziela je z powrotem na osobne kopie"
+    echo "Użycie: sh $0           sprawdza pliki i niczego nie zmienia"
+    echo "        sh $0 --link    łączy identyczne pliki"
+    echo "        sh $0 --undo    rozdziela je z powrotem na osobne kopie"
     exit 2
     ;;
 esac
@@ -120,7 +120,7 @@ mb=$((bytes / 1000000))
 case $mode in
   check)
     echo "Do połączenia: $ready, już połączone: $already, pominięte: $problems. Do odzyskania: $mb MB."
-    echo "Nic nie zostało zmienione. Aby połączyć pliki: sh $0 --polacz"
+    echo "Nic nie zostało zmienione. Aby połączyć pliki: sh $0 --link"
     ;;
   link) echo "Połączone: $changed, już wcześniej połączone: $already, pominięte: $problems. Odzyskane: $mb MB." ;;
   undo) echo "Rozdzielone: $changed, pominięte: $problems." ;;

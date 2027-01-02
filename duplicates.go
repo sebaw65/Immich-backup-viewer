@@ -645,13 +645,13 @@ func (s *Server) startJob(mode string) error {
 		}
 		pairs = mergePairs(d.groups)
 		if mode == "link" {
-			option = "--polacz"
+			option = "--link"
 			if at == nil || d.reviewed == "" || d.reviewed != pairLines(pairs) {
 				return errors.New("Wybór zmienił się od ostatniego sprawdzenia. Sprawdź pliki jeszcze raz.")
 			}
 		}
 	case "undo":
-		option = "--cofnij"
+		option = "--undo"
 		pairs = append(pairs, d.joined[l.addr]...)
 	default:
 		return errors.New("Nieprawidłowe dane")
@@ -973,7 +973,7 @@ func (s *Server) duplicatesAPI(w http.ResponseWriter, r *http.Request, action st
 			return
 		}
 		w.Header().Set("Content-Type", "application/x-sh")
-		w.Header().Set("Content-Disposition", `attachment; filename="polacz-duplikaty.sh"`)
+		w.Header().Set("Content-Disposition", `attachment; filename="link-duplicates.sh"`)
 		io.WriteString(w, script(pairs))
 	default:
 		fail(w, 404, "Nie znaleziono")

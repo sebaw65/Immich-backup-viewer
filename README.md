@@ -48,9 +48,9 @@ Joining turns the identical files into hard links: each account keeps its photo,
 Without SSH, download the script from the same page and run it yourself on the server, or inside the Immich container:
 
 ```
-sh polacz-duplikaty.sh            # compares the files and reports, changes nothing
-sh polacz-duplikaty.sh --polacz   # joins them
-sh polacz-duplikaty.sh --cofnij   # splits them into separate copies again
+sh link-duplicates.sh          # compares the files and reports, changes nothing
+sh link-duplicates.sh --link   # joins them
+sh link-duplicates.sh --undo   # splits them into separate copies again
 ```
 
 - Make a fresh backup first. Immich does not officially support this; it works because Immich never rewrites an original file in place.
