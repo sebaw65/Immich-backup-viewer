@@ -559,7 +559,7 @@ func (s *View) archive(w http.ResponseWriter, r *http.Request, ids []string, nam
 		}
 	}
 	if len(missing) > 0 {
-		if out, err := z.Create("BRAKUJACE_PLIKI.txt"); err == nil {
+		if out, err := z.Create("MISSING_FILES.txt"); err == nil {
 			io.WriteString(out, "Tych plików nie ma w backupie albo nie dało się ich odczytać:\r\n"+strings.Join(missing, "\r\n")+"\r\n")
 		}
 	}

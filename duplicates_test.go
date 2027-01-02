@@ -229,7 +229,7 @@ func TestLinkScript(t *testing.T) {
 	if len(pairs) != 6 {
 		t.Error("pairs:", pairs)
 	}
-	sh := file("polacz.sh", script(pairs))
+	sh := file("link.sh", script(pairs))
 	run := func(problems bool, want string, args ...string) {
 		t.Helper()
 		cmd := exec.Command("sh", append([]string{sh}, args...)...)
@@ -248,18 +248,18 @@ func TestLinkScript(t *testing.T) {
 	if same(a, b) {
 		t.Fatal("the check changed something")
 	}
-	run(true, "Połączone: 2", "--polacz")
+	run(true, "Połączone: 2", "--link")
 	if !same(a, b) || !same(a, c) || same(d, e) || same(f, g) || same(p, q) {
 		t.Fatal("wrong files joined")
 	}
-	run(true, "Połączone: 0, już wcześniej połączone: 2", "--polacz")
+	run(true, "Połączone: 0, już wcześniej połączone: 2", "--link")
 	// what Immich does when one account deletes its photo for good
 	os.Remove(a)
 	if got, _ := os.ReadFile(b); string(got) != "photo" {
 		t.Error("the other account lost its photo")
 	}
 	os.Link(b, a)
-	run(true, "Rozdzielone: 2", "--cofnij")
+	run(true, "Rozdzielone: 2", "--undo")
 	if same(a, b) || same(a, c) {
 		t.Error("still joined")
 	}

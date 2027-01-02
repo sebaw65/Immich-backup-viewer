@@ -6,7 +6,7 @@ Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 function Check($ok, $what) { if (-not $ok) { throw "FAILED: $what" }; Write-Host "ok: $what" }
 
 # Immich's default layout on its own drive letter, exe in the root of the drive
-$disk = Join-Path $env:RUNNER_TEMP 'kopia zdjęć'
+$disk = Join-Path $env:RUNNER_TEMP 'photo backup ąęł'
 $media = Join-Path $disk 'immich-app\library'
 $uid = '11111111-1111-4111-8111-111111111111'
 New-Item -ItemType Directory -Force "$media\upload\$uid", "$media\thumbs\$uid", "$media\library\admin", "$media\backups" | Out-Null

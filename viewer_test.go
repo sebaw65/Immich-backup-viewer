@@ -94,14 +94,14 @@ func TestResolver(t *testing.T) {
 	media := filepath.Join(root, "backup")
 	a := write(t, filepath.Join(media, "upload", "u", "x.jpg"), "a")
 	b := write(t, filepath.Join(media, "library", "admin", "2024", "y.jpg"), "b")
-	c := write(t, filepath.Join(root, "zewnetrzne", "2010", "z.jpg"), "c")
+	c := write(t, filepath.Join(root, "external", "2010", "z.jpg"), "c")
 	r := NewResolver(media, media)
 	for in, want := range map[string]string{
 		"/data/upload/u/x.jpg":                         a,
 		"upload/upload/u/x.jpg":                        a,
 		"/usr/src/app/upload/upload/u/x.jpg":           a,
 		"/usr/src/app/upload/library/admin/2024/y.jpg": b,
-		"/mnt/zewnetrzne/2010/z.jpg":                   c,
+		"/mnt/external/2010/z.jpg":                     c,
 		"/data/upload/../../../etc/passwd":             "",
 		"/data/upload/u/none.jpg":                      "",
 		"x.jpg":                                        "",

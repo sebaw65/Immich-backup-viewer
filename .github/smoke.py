@@ -3,7 +3,7 @@ import glob, gzip, hashlib, json, os, shutil, signal, struct, subprocess, sys, t
 
 program = os.path.abspath(sys.argv[1])
 mac = sys.platform == "darwin"
-disk = os.path.realpath(os.path.join(tempfile.mkdtemp(), "")) + "/kopia zdjęć"
+disk = os.path.realpath(os.path.join(tempfile.mkdtemp(), "")) + "/photo backup ąęł"
 media, uid = disk + "/immich-app/library", "11111111-1111-4111-8111-111111111111"
 
 
