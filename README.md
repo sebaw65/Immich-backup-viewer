@@ -1,6 +1,6 @@
 # Backup Viewer for Immich
 
-Shows an [Immich](https://immich.app) backup (photo folders + database dump) in Immich's original interface. A single file for Windows, macOS or Linux; no server, Docker or Postgres needed. It can also find photos that several accounts store twice, in the backup or on a running Immich server.
+Shows an [Immich](https://immich.app) backup (photo folders + database dump) in Immich's original interface. A single file for Windows, macOS or Linux; no server, Docker or Postgres needed. It can also find photos that several accounts store twice, in the backup or on a running Immich server, and copy the backup to several disks at once.
 
 ## Usage
 
@@ -23,7 +23,7 @@ On macOS and Linux, unpack the archive first: `BackupViewer-macos.tar.gz` (Intel
 
 ## Good to know
 
-- Photos and the dump are only ever opened for reading. The program writes only to the `BackupViewer-data` folder next to the program (index, missing thumbnails, window profile, `log.txt`). You can delete that folder; it will be created again.
+- Photos and the dump are only ever opened for reading. The program writes only to the `BackupViewer-data` folder next to the program (index, missing thumbnails, window profile, settings, `log.txt`). You can delete that folder; it will be created again. Only the copy page writes elsewhere: to the places you choose there.
 - The dump alone is not enough, the files are needed too. Without `thumbs`, photo thumbnails are made from the originals (JPEG, PNG, WebP, HEIC, TIFF), while videos and RAW files have no thumbnails.
 - There is no login: whoever has the drive can see the photos. The locked folder asks for the PIN from Immich, but the files on the drive are not encrypted.
 - Photos from external libraries are visible only if their folders are in the backup too.
@@ -32,6 +32,22 @@ On macOS and Linux, unpack the archive first: `BackupViewer-macos.tar.gz` (Intel
 - On Windows the window is Edge or Chrome in app mode, on macOS and Linux it is a tab in the default browser. The program ends 10 to 20 seconds after the window is closed.
 
 The paths can also be set in `BackupViewer-data\config.json` (relative to the program): `{"dump": "backups\\file.sql.gz", "media": "."}`
+
+## Copying to other disks
+
+The “Kopia zapasowa” (Backup copy) button in the sidebar, also linked on the start page, copies an Immich folder to one or more places at once:
+
+1. Choose the source: the folder with `upload`, `library`, `thumbs` and `backups`, on a disk or in a network share.
+2. Choose one or more targets. Each file is read once and written to all of them.
+3. Click “Sprawdź, co się skopiuje” (Check). This changes nothing; it shows what is new and whether there is enough space. Then start the copy.
+
+- To copy straight from the server, the server has to share the Immich folder on the network, for example with Samba (read-only access is enough). On Windows enter the address as `\\server\folder`; on macOS and Linux mount the share first and choose its folder. Copying from one disk to another needs no Samba.
+- Only new and changed files are copied, compared by size and modification time. An interrupted copy continues where it stopped.
+- Nothing is deleted in a target by default. If you tick the option to delete files that the source no longer has, that happens last, only when everything was copied, and only inside the top folders that the source has too. Other files on the disk stay.
+- If one target fails, for example because its disk was unplugged, the others are still finished.
+- You can close the window; the program keeps copying and ends afterwards.
+- The program copies files and does not make a database dump. Immich writes one to `backups` every night by default; the page warns if the source has none.
+- Links (symlinks, junctions) inside the source are not followed, the page lists them.
 
 ## Duplicates between accounts
 
@@ -81,6 +97,7 @@ For working on the code: `go run . -dir /path/to/backup -no-window` prints the a
 | `paths.go` | looks for the backup and turns server paths into files on the drive |
 | `api.go`, `media.go` | answer the web app the way the Immich server does, read only |
 | `duplicates.go`, `duplicates.html` | the duplicates page: reads from the server or the backup, saves decisions |
+| `clone.go`, `clone.html`, `disks_*.go` | the copy page: checks and copies a folder to several places |
 | `ssh.go`, `find-photos.sh`, `link-duplicates.sh` | finding the photos on the server over SSH, and the script that joins them |
 | `seal_*.go` | encrypts the saved API keys with the help of the system |
 | `main.go`, `window_*.go`, `start.html` | the program, its window and the start page |

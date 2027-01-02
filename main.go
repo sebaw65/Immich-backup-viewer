@@ -1,6 +1,7 @@
 // Backup Viewer for Immich shows an Immich backup (photo folders + database dump) in Immich's own
 // interface, without a server. Photos and the dump are only ever opened for reading. The duplicates
-// page can also read from a running Immich server and, over SSH, join identical files on it.
+// page can also read from a running Immich server and, over SSH, join identical files on it. The copy page
+// clones an Immich folder into places that the user chooses.
 package main
 
 import (
@@ -57,6 +58,7 @@ type Server struct {
 	genSlots               chan struct{}
 	genKeys                keyLock
 	dup                    Duplicates
+	clone                  Clone
 
 	mu       sync.Mutex
 	cfg      Config
@@ -257,6 +259,12 @@ func (s *Server) viewer(w http.ResponseWriter, r *http.Request, action string) {
 		io.WriteString(w, duplicatesPage)
 	case strings.HasPrefix(action, "duplicates/"):
 		s.duplicatesAPI(w, r, strings.TrimPrefix(action, "duplicates/"))
+	case action == "clone":
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		io.WriteString(w, clonePage)
+	case strings.HasPrefix(action, "clone/"):
+		s.cloneAPI(w, r, strings.TrimPrefix(action, "clone/"))
 	case action == "open" && r.Method == http.MethodPost:
 		s.openWindow()
 		w.WriteHeader(204)
