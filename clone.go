@@ -24,7 +24,8 @@ import (
 // The copy page clones an Immich folder (photos and database dumps) into one or more places at once.
 // It works in two steps: a check, which only reads and says what would happen, and then the copying
 // itself. Without the check, folders are compared while the copying already runs. The source is only
-// ever read. Nothing is deleted in a target unless the user asks for it, which needs the check.
+// ever read. By default only missing files are added to a target; the user can also choose to replace
+// changed files, and then to delete what the source no longer has.
 
 //go:embed clone.html
 var clonePage string
@@ -52,6 +53,7 @@ type cloneTarget struct {
 	files    int    // to copy
 	bytes    int64
 	same     int
+	kept     int         // differ from the source, but must not be overwritten
 	extra    []cloneFile // to delete
 	parts    []string    // left by an interrupted run
 	free     int64       // -1 when unknown
@@ -75,9 +77,11 @@ type cloneWork struct {
 }
 
 type cloneSettings struct {
-	Source  string   `json:"source"`
-	Targets []string `json:"targets"`
-	Mirror  bool     `json:"mirror"`
+	Source    string   `json:"source"`
+	Targets   []string `json:"targets"`
+	Overwrite bool     `json:"overwrite"` // replace changed files; without it nothing that exists is touched
+	Mirror    bool     `json:"mirror"`    // delete what the source does not have, only together with Overwrite
+	Check     bool     `json:"check"`     // the user wants to see the result of a check first
 }
 
 // Clone is the state of the copy page.
@@ -286,7 +290,7 @@ func cleanFolder(p string) string {
 }
 
 func checkPlaces(in cloneSettings) (cloneSettings, error) {
-	out := cloneSettings{Source: cleanFolder(in.Source), Mirror: in.Mirror}
+	out := cloneSettings{Source: cleanFolder(in.Source), Overwrite: in.Overwrite, Mirror: in.Overwrite && in.Mirror, Check: in.Check}
 	for _, t := range in.Targets {
 		if t = cleanFolder(t); t != "" {
 			out.Targets = append(out.Targets, t)
@@ -361,9 +365,6 @@ func (s *Server) checkClone(in cloneSettings) error {
 
 // copyAtOnce copies without the check: each folder is compared just before its files are copied.
 func (s *Server) copyAtOnce(in cloneSettings) error {
-	if in.Mirror {
-		return errors.New("Usuwanie wymaga wcześniejszego sprawdzenia. Odznacz je albo kliknij „Sprawdź, co się skopiuje”.")
-	}
 	set, err := checkPlaces(in)
 	if err != nil {
 		return err
@@ -382,7 +383,7 @@ func (s *Server) copyAtOnce(in cloneSettings) error {
 	}
 	for _, t := range set.Targets {
 		if isDir(t) && otherLayout(top, listFolder(t, "")) {
-			return errors.New(layoutWarning(t) + " Jeśli to miejsce jest dobre, kliknij „Sprawdź, co się skopiuje”.")
+			return errors.New(layoutWarning(t) + " Jeśli to miejsce jest dobre, zaznacz „Najpierw sprawdź”.")
 		}
 	}
 	c, ctx, cancel, err := s.beginClone(in, "copying")
@@ -442,8 +443,10 @@ func sourceWarning(problems, links []string) string {
 
 // compareWhileCopying reads the source and hands out the files that some target lacks.
 func (c *Clone) compareWhileCopying(ctx context.Context, source string, jobs chan<- cloneWork) {
-	dump := false
+	dump, mirror, overwrite := false, c.settings.Mirror, c.settings.Overwrite
 	var problems, links []string
+	all := map[string]bool{} // folders in the source
+	extraDirs := map[*cloneTarget][]string{}
 	walkFolder(ctx, source, sourceScans, func(rel string, l *cloneScan) {
 		folded := map[string]int{}
 		for _, f := range l.files {
@@ -480,11 +483,25 @@ func (c *Clone) compareWhileCopying(ctx context.Context, source string, jobs cha
 					c.giveUp(t, linkProblem(d))
 				}
 			}
+			if mirror && rel != "" { // whatever else is beside the top folders is not ours
+				c.mu.Lock()
+				for _, f := range have.files {
+					if folded[foldName(f.rel)] == 0 {
+						t.extra = append(t.extra, f)
+					}
+				}
+				for d := range have.dirs {
+					if dirs[foldName(d)] == 0 {
+						extraDirs[t] = append(extraDirs[t], d)
+					}
+				}
+				c.mu.Unlock()
+			}
 		}
 		for d, n := range dirs {
 			if n > 1 { // the check can tell whether a disk holds both, this cannot
 				for t := range there {
-					c.problem(t, d+": nazwy folderów różnią się tylko wielkością liter, więc ich nie skopiowano. Użyj „Sprawdź, co się skopiuje”.")
+					c.problem(t, d+": nazwy folderów różnią się tylko wielkością liter, więc ich nie skopiowano. Zaznacz „Najpierw sprawdź”.")
 				}
 			}
 		}
@@ -494,6 +511,9 @@ func (c *Clone) compareWhileCopying(ctx context.Context, source string, jobs cha
 		c.scanned += len(l.files)
 		problems = append(problems, l.problems...)
 		links = append(links, l.links...)
+		for d := range dirs {
+			all[d] = true
+		}
 		for _, f := range l.files {
 			dump = dump || f.size > 0 && isDump(filepath.Base(f.rel))
 			f.clash = folded[foldName(f.rel)] > 1
@@ -506,6 +526,10 @@ func (c *Clone) compareWhileCopying(ctx context.Context, source string, jobs cha
 				old, known := files[f.rel]
 				if known && old.same(f) {
 					t.same++
+					continue
+				}
+				if known && !overwrite {
+					t.kept++
 					continue
 				}
 				t.files++
@@ -526,9 +550,23 @@ func (c *Clone) compareWhileCopying(ctx context.Context, source string, jobs cha
 			}
 		}
 	})
+	for t, dirs := range extraDirs {
+		for _, d := range dirs {
+			below := scanFolder(ctx, filepath.Join(t.path, d), targetScans, func(int) {})
+			for _, p := range below.problems {
+				c.problem(t, p)
+			}
+			c.mu.Lock()
+			for _, f := range below.files {
+				f.rel = filepath.Join(d, f.rel)
+				t.extra = append(t.extra, f)
+			}
+			c.mu.Unlock()
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.listing = false
+	c.listing, c.dirs = false, all
 	if ctx.Err() != nil {
 		return
 	}
@@ -536,9 +574,18 @@ func (c *Clone) compareWhileCopying(ctx context.Context, source string, jobs cha
 		c.warnings = append(c.warnings, noDump)
 	}
 	if len(problems)+len(links) > 0 {
-		c.warnings = append(c.warnings, sourceWarning(problems, links))
+		text := sourceWarning(problems, links)
+		if mirror {
+			text += nothingDeleted
+			for _, t := range c.targets {
+				t.extra = nil
+			}
+		}
+		c.warnings = append(c.warnings, text)
 	}
 }
+
+const nothingDeleted = ". Dlatego tym razem nic nie zostanie usunięte w miejscach docelowych."
 
 func folderHas(l *cloneScan, rel string) bool {
 	return slices.ContainsFunc(l.files, func(f cloneFile) bool { return f.rel == rel })
@@ -604,7 +651,7 @@ func (c *Clone) plan(ctx context.Context, set cloneSettings) {
 	if !complete {
 		text := sourceWarning(src.problems, src.links)
 		if set.Mirror {
-			text += ". Dlatego tym razem nic nie zostanie usunięte w miejscach docelowych."
+			text += nothingDeleted
 		}
 		c.warnings = append(c.warnings, text)
 	}
@@ -647,6 +694,10 @@ func (c *Clone) plan(ctx context.Context, set cloneSettings) {
 			old, ok := t.existing[f.rel]
 			if ok && old.same(f) {
 				t.same++
+				continue
+			}
+			if ok && !set.Overwrite {
+				t.kept++
 				continue
 			}
 			t.files++
@@ -834,6 +885,16 @@ func (c *Clone) copyFile(ctx context.Context, source string, w cloneWork, buf []
 			c.problem(t, w.rel+": brak folderu docelowego")
 			continue
 		}
+		if !c.settings.Overwrite {
+			// asks the disk itself, which may not tell "A.jpg" from "a.jpg"; the file may also be new there
+			if _, err := os.Lstat(o.path); err == nil {
+				c.mu.Lock()
+				t.files--
+				t.kept++
+				c.mu.Unlock()
+				continue
+			}
+		}
 		if w.clash && !d.known {
 			if _, err := os.Lstat(o.path); err == nil {
 				c.problem(t, w.rel+": ten dysk nie odróżnia wielkich liter, a jest tu już plik o takiej samej nazwie")
@@ -969,7 +1030,7 @@ func (c *Clone) state() M {
 		for _, f := range t.extra {
 			extra += f.size
 		}
-		targets = append(targets, M{"path": t.path, "error": t.err, "files": t.files, "bytes": t.bytes, "same": t.same, "free": t.free,
+		targets = append(targets, M{"path": t.path, "error": t.err, "files": t.files, "bytes": t.bytes, "same": t.same, "kept": t.kept, "free": t.free,
 			"extra": len(t.extra), "extraBytes": extra, "done": t.done, "deleted": t.deleted, "problems": t.problems, "notes": append([]string{}, t.notes...)})
 	}
 	m := M{"phase": c.phase, "id": c.id, "message": c.message, "warnings": append([]string{}, c.warnings...), "scanned": c.scanned,
