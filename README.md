@@ -39,11 +39,14 @@ The “Kopia zapasowa” (Backup copy) button in the sidebar, also linked on the
 
 1. Choose the source: the folder with `upload`, `library`, `thumbs` and `backups`, on a disk or in a network share.
 2. Choose one or more targets. Each file is read once and written to all of them.
-3. Click “Sprawdź, co się skopiuje” (Check). This changes nothing; it shows what is new and whether there is enough space. Then start the copy.
+3. Choose how to copy, and start:
+   - “Bezpieczne kopiowanie” (Safe copying), on by default, only adds files that are missing in the target. Nothing is overwritten or deleted; the page counts files that differ.
+   - With it turned off, the program works like robocopy: files that differ from the source are overwritten. “Usuwaj też pliki, których nie ma już w źródle” (Also delete files that the source no longer has) then works like `/MIR`.
+   - “Najpierw sprawdź” (Check first) shows what would happen and whether there is enough space before anything is copied. Without it, folders are compared while the copying already runs.
 
 - To copy straight from the server, the server has to share the Immich folder on the network, for example with Samba (read-only access is enough). On Windows enter the address as `\\server\folder`; on macOS and Linux mount the share first and choose its folder. Copying from one disk to another needs no Samba.
-- Only new and changed files are copied, compared by size and modification time. An interrupted copy continues where it stopped.
-- Nothing is deleted in a target by default. If you tick the option to delete files that the source no longer has, that happens last, only when everything was copied, and only inside the top folders that the source has too. Other files on the disk stay.
+- Files are compared by size and modification time, and equal ones are not copied again. An interrupted copy continues where it stopped.
+- Deleting happens last, only when everything was copied, and only inside the top folders that the source has too. Other files on the disk stay.
 - If one target fails, for example because its disk was unplugged, the others are still finished.
 - You can close the window; the program keeps copying and ends afterwards.
 - The program copies files and does not make a database dump. Immich writes one to `backups` every night by default; the page warns if the source has none.
