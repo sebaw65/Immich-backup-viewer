@@ -41,6 +41,7 @@ The “Kopia zapasowa” (Backup copy) button in the sidebar, also linked on the
 2. Choose one or more targets. Each file is read once and written to all of them.
 3. Click “Sprawdź, co się skopiuje” (Check). This changes nothing; it shows what is new and whether there is enough space. Then start the copy.
 
+- To copy straight from the server, the server has to share the Immich folder on the network, for example with Samba (read-only access is enough). On Windows enter the address as `\\server\folder`; on macOS and Linux mount the share first and choose its folder. Copying from one disk to another needs no Samba.
 - Only new and changed files are copied, compared by size and modification time. An interrupted copy continues where it stopped.
 - Nothing is deleted in a target by default. If you tick the option to delete files that the source no longer has, that happens last, only when everything was copied, and only inside the top folders that the source has too. Other files on the disk stay.
 - If one target fails, for example because its disk was unplugged, the others are still finished.
