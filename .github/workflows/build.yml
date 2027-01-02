@@ -11,10 +11,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version: '1.26' }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: '24' }
       - name: Compare vendor with the official modules
         run: |
@@ -27,7 +27,7 @@ jobs:
       - run: go vet . && GOOS=windows go vet . && GOOS=darwin go vet . && go test -race .
       - run: go build -tags nodynamic -trimpath -ldflags "-s -w -H windowsgui -X main.version=$GITHUB_REF_NAME" -o BackupViewer.exe .
         env: { GOOS: windows, GOARCH: amd64 }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: BackupViewer, path: BackupViewer.exe }
       - name: Build for Linux and macOS
         run: |
@@ -39,24 +39,24 @@ jobs:
           tar czf BackupViewer-linux-x64.tar.gz -C out/linux-amd64 BackupViewer
           tar czf BackupViewer-linux-arm64.tar.gz -C out/linux-arm64 BackupViewer
           tar cf darwin.tar -C out darwin-amd64 darwin-arm64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: BackupViewer-linux, path: BackupViewer-linux-*.tar.gz }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: darwin-parts, path: darwin.tar, retention-days: 1 }
       - name: Pack the source of this build, with the changed Immich interface
         run: |
           git ls-files -z > /tmp/files
           tar czf BackupViewer-source.tar.gz --exclude=node_modules --exclude=.svelte-kit --exclude=.immich/web/build \
             --null -T /tmp/files --no-null .immich/{LICENSE,.pnpmfile.cjs,package.json,pnpm-lock.yaml,pnpm-workspace.yaml,web,packages,i18n}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: BackupViewer-source, path: BackupViewer-source.tar.gz }
 
   windows:
     needs: build
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version: '1.26' }
       - name: Encrypt and decrypt a key with Windows
         shell: bash
@@ -64,21 +64,21 @@ jobs:
           mkdir -p web/dist && touch web/dist/index.html
           go test -run TestSeal -v . | tee seal.txt
           grep -q -- '--- PASS: TestSeal' seal.txt
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: BackupViewer }
       - name: Start the program beside a small backup and close it again
         shell: pwsh
         run: ./.github/smoke.ps1
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: windows-smoke, path: smoke/, if-no-files-found: ignore }
 
   linux:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version: '1.26' }
       - run: sudo apt-get update && sudo apt-get install -y gnome-keyring dbus xdg-utils
       - name: Encrypt and decrypt a key with GNOME Keyring
@@ -91,7 +91,7 @@ jobs:
           END
           dbus-run-session -- bash /tmp/seal.sh
         env: { TEST_KEYRING: '1' }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: BackupViewer-linux }
       - name: Start the program beside a small backup and close it again
         run: |
@@ -104,8 +104,8 @@ jobs:
     needs: build
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with: { go-version: '1.26' }
       - name: Encrypt and decrypt a key with the Keychain
         run: |
@@ -113,7 +113,7 @@ jobs:
           go test -run TestSeal -v . | tee seal.txt
           grep -q -- '--- PASS: TestSeal' seal.txt
         env: { TEST_KEYRING: '1' }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: darwin-parts }
       - name: Make one file for Intel and Apple processors
         run: |
@@ -123,7 +123,7 @@ jobs:
           tar czf BackupViewer-macos.tar.gz BackupViewer
       - name: Start the program beside a small backup and close it again
         run: python3 .github/smoke.py BackupViewer
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: BackupViewer-macos, path: BackupViewer-macos.tar.gz }
 
   release:
@@ -133,13 +133,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: BackupViewer }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: BackupViewer-source }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: BackupViewer-linux }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: BackupViewer-macos }
       - name: Publish, or add the files to a release made on the GitHub page
         run: |
