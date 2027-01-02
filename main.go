@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -350,7 +351,7 @@ func (s *Server) waitForClose() error {
 					logf("default browser: %v", err)
 				}
 			case 180:
-				return errors.New("Okno przeglądarki się nie otworzyło. Sprawdź, czy na dysku jest wolne miejsce i czy działa Edge albo Chrome.")
+				return errors.New("Okno przeglądarki się nie otworzyło. Sprawdź, czy na dysku jest wolne miejsce i czy działa Edge, Chrome albo inna przeglądarka.")
 			}
 		}
 		// alive requests are active too, so only count what is on top of them
@@ -639,7 +640,7 @@ func run() error {
 	go func() { done <- (&http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}).Serve(ln) }()
 	go s.load()
 	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP) // also a closed terminal
 	closed := make(chan error, 1)
 	if *noWindow {
 		fmt.Println(windowURL)

@@ -1,10 +1,10 @@
 # Backup Viewer for Immich
 
-Shows an [Immich](https://immich.app) backup (photo folders + database dump) in Immich's original interface. A single `.exe` file, no server, Docker or Postgres needed. It can also find photos that several accounts store twice, in the backup or on a running Immich server.
+Shows an [Immich](https://immich.app) backup (photo folders + database dump) in Immich's original interface. A single file for Windows, macOS or Linux; no server, Docker or Postgres needed. It can also find photos that several accounts store twice, in the backup or on a running Immich server.
 
 ## Usage
 
-1. Put `BackupViewer.exe` next to the backup, for example:
+1. Put the program (`BackupViewer.exe` on Windows, `BackupViewer` on macOS and Linux) next to the backup, for example:
 
    ```
    E:\backup\
@@ -19,17 +19,19 @@ The program's own texts are in Polish for now.
 
 Windows may warn about an unknown publisher, because the file is not signed: “More info” → “Run anyway”.
 
+On macOS and Linux, unpack the archive first: `BackupViewer-macos.tar.gz` (Intel and Apple processors, macOS 12 or newer), `BackupViewer-linux-x64.tar.gz` or `BackupViewer-linux-arm64.tar.gz`. macOS blocks the first start, because the file is not signed by Apple: open System Settings → Privacy & Security and click “Open Anyway”. On a Mac the program runs in a Terminal window, which has to stay open.
+
 ## Good to know
 
-- Photos and the dump are only ever opened for reading. The program writes only to the `BackupViewer-data` folder next to the exe (index, missing thumbnails, window profile, `log.txt`). You can delete that folder; it will be created again.
+- Photos and the dump are only ever opened for reading. The program writes only to the `BackupViewer-data` folder next to the program (index, missing thumbnails, window profile, `log.txt`). You can delete that folder; it will be created again.
 - The dump alone is not enough, the files are needed too. Without `thumbs`, photo thumbnails are made from the originals (JPEG, PNG, WebP, HEIC, TIFF), while videos and RAW files have no thumbnails.
 - There is no login: whoever has the drive can see the photos. The locked folder asks for the PIN from Immich, but the files on the drive are not encrypted.
 - Photos from external libraries are visible only if their folders are in the backup too.
 - Searching by what is in a photo does not work. The map downloads its tiles from the internet (`tiles.immich.cloud`).
 - The dump has to be plain SQL (`.sql` or `.sql.gz`), which is what Immich makes.
-- The window is Edge or Chrome in app mode. The program ends 10 to 20 seconds after the window is closed.
+- On Windows the window is Edge or Chrome in app mode, on macOS and Linux it is a tab in the default browser. The program ends 10 to 20 seconds after the window is closed.
 
-The paths can also be set in `BackupViewer-data\config.json` (relative to the exe): `{"dump": "backups\\file.sql.gz", "media": "."}`
+The paths can also be set in `BackupViewer-data\config.json` (relative to the program): `{"dump": "backups\\file.sql.gz", "media": "."}`
 
 ## Duplicates between accounts
 
@@ -57,7 +59,7 @@ sh polacz-duplikaty.sh --cofnij   # splits them into separate copies again
 - Thumbnails, photos in the locked folder, the trash, external libraries and the video part of live photos are left alone.
 - A backup that copies file by file stores the joined files separately, so it does not get smaller.
 - The server changes only when you confirm joining or undoing. Searching and checking only read.
-- API keys stay in memory until the program is closed, unless you tick “Zapamiętaj klucze” (Remember keys). Windows then encrypts them for your Windows account (DPAPI), so a copied file is useless on another computer. Other programs that run under your account could still decrypt them. The SSH password is never saved. `BackupViewer-data\duplicates.json` keeps the addresses, the SSH user name, the server's public key, your decisions and the list of joined files. On the first connection, compare the fingerprint of the server's key; the program refuses to log in if the key changes later.
+- API keys stay in memory until the program is closed, unless you tick “Zapamiętaj klucze” (Remember keys). They are then saved encrypted for your account, so a copied file is useless on another computer: with DPAPI on Windows, and with a key kept in the Keychain on macOS or in the password store on Linux (Secret Service: GNOME Keyring, KWallet, KeePassXC). On a Linux without a password store the keys are not saved. Other programs that run under your account could still decrypt them. The SSH password is never saved. `BackupViewer-data\duplicates.json` keeps the addresses, the SSH user name, the server's public key, your decisions and the list of joined files. On the first connection, compare the fingerprint of the server's key; the program refuses to log in if the key changes later.
 
 ## Building
 
@@ -67,6 +69,7 @@ Needed: Go 1.26+, Node 24+, pnpm, git and bash (Git Bash on Windows).
 ./web/build.sh   # downloads Immich v4.0.1, makes its web app read-only, writes it to web/dist
 go test .
 GOOS=windows GOARCH=amd64 go build -tags nodynamic -trimpath -ldflags "-s -w -H windowsgui" -o BackupViewer.exe .
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -tags nodynamic -trimpath -ldflags "-s -w" -o BackupViewer .   # or GOOS=darwin
 ```
 
 For working on the code: `go run . -dir /path/to/backup -no-window` prints the address instead of opening a window.
@@ -79,6 +82,7 @@ For working on the code: `go run . -dir /path/to/backup -no-window` prints the a
 | `api.go`, `media.go` | answer the web app the way the Immich server does, read only |
 | `duplicates.go`, `duplicates.html` | the duplicates page: reads from the server or the backup, saves decisions |
 | `ssh.go`, `find-photos.sh`, `link-duplicates.sh` | finding the photos on the server over SSH, and the script that joins them |
+| `seal_*.go` | encrypts the saved API keys with the help of the system |
 | `main.go`, `window_*.go`, `start.html` | the program, its window and the start page |
 | `web/patch.mjs` | changes to the Immich web app |
 

@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -39,7 +40,7 @@ type account struct {
 	sealed          []byte // the encrypted key, once it has been saved
 }
 
-// savedAccount is an account whose API key the user wants to keep, encrypted by Windows.
+// savedAccount is an account whose API key the user wants to keep, encrypted with the help of the system.
 type savedAccount struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
@@ -47,8 +48,10 @@ type savedAccount struct {
 	Key   []byte `json:"encryptedKey"`
 }
 
-// replaced in tests, which run where Windows cannot help
-var seal, unseal, sealing = sealBytes, unsealBytes, canSeal
+// replaced in tests, which cannot count on a password store
+var seal, unseal = sealBytes, unsealBytes
+
+var errNoStore = errors.New("password store not available")
 
 // Copy is one account's entry for a file.
 type Copy struct {
@@ -84,7 +87,7 @@ type Duplicates struct {
 	url       string
 	accounts  []*account
 	remember  bool              // keep the API keys
-	unread    []savedAccount    // saved by another Windows user or computer
+	unread    []savedAccount    // saved by another user or computer, or the password store is locked
 	decisions map[string]string // checksum -> decision
 	source    string            // where the groups come from: "server", "backup" or ""
 	groups    []*Group
@@ -145,8 +148,12 @@ func (s *Server) lockDuplicates() *Duplicates {
 		}
 		d.url, d.decisions = f.URL, f.Decisions
 		d.remember = f.Remember
+		var err error
 		for _, a := range f.Accounts {
-			key, err := unseal(a.Key)
+			var key []byte
+			if !errors.Is(err, errNoStore) { // otherwise a locked store would ask once per account
+				key, err = unseal(a.Key)
+			}
 			if err != nil {
 				logf("saved key of account %s not readable: %v", a.ID, err)
 				d.unread = append(d.unread, a)
@@ -169,14 +176,19 @@ func (s *Server) lockDuplicates() *Duplicates {
 }
 
 func (s *Server) saveDuplicates(d *Duplicates) error {
+	var unsaved error // the rest is saved even when a key cannot be encrypted
 	var accounts []savedAccount
 	if d.remember {
 		for _, a := range d.accounts {
 			if a.sealed == nil {
+				if unsaved != nil {
+					continue
+				}
 				var err error
 				if a.sealed, err = seal([]byte(a.key)); err != nil {
 					logf("key not encrypted, so not saved: %v", err)
-					return err
+					a.sealed, unsaved = nil, err
+					continue
 				}
 			}
 			accounts = append(accounts, savedAccount{a.ID, a.Name, a.Email, a.sealed})
@@ -191,14 +203,22 @@ func (s *Server) saveDuplicates(d *Duplicates) error {
 	}
 	if err != nil {
 		logf("duplicates.json not saved: %v", err)
+		return err
 	}
-	return err
+	return unsaved
 }
 
 // A redirect could carry the API key to another address, so none is followed.
 var immichClient = &http.Client{
 	Timeout:       2 * time.Minute,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+func noStoreText() string {
+	if runtime.GOOS == "darwin" {
+		return "Klucze nie zostały zapisane, bo Pęk kluczy na to nie pozwolił. Odblokuj go i spróbuj jeszcze raz."
+	}
+	return "Klucze nie zostały zapisane, bo program nie mógł użyć portfela haseł. Odblokuj go albo zainstaluj, na przykład GNOME Keyring lub KWallet, i spróbuj jeszcze raz."
 }
 
 // serverURL accepts what people copy from the address bar and returns scheme://host[:port][/path].
@@ -494,7 +514,7 @@ func (d *Duplicates) state() M {
 	for _, p := range d.places {
 		places = append(places, p.Label())
 	}
-	return M{"canRemember": sealing, "remember": d.remember, "unread": len(d.unread), "place": where, "places": places, "ssh": M{"address": d.sshAddr, "user": d.sshUser, "connected": d.login != nil, "joined": len(d.joined[d.sshAddr])},
+	return M{"system": runtime.GOOS, "remember": d.remember, "unread": len(d.unread), "place": where, "places": places, "ssh": M{"address": d.sshAddr, "user": d.sshUser, "connected": d.login != nil, "joined": len(d.joined[d.sshAddr])},
 		"job": d.job, "reviewed": d.reviewed != "" && d.reviewed == pairLines(mergePairs(d.groups)),
 		"url": d.url, "accounts": accounts, "source": d.source, "running": d.running, "checked": d.checked, "message": d.message, "found": d.groups != nil}
 }
@@ -822,11 +842,16 @@ func (s *Server) duplicatesAPI(w http.ResponseWriter, r *http.Request, action st
 		d := s.lockDuplicates()
 		defer d.mu.Unlock()
 		old, unread := d.remember, d.unread
-		if d.remember = in.Remember && sealing; !d.remember {
+		if d.remember = in.Remember; !d.remember {
 			d.unread = nil
 		}
-		if s.saveDuplicates(d) != nil {
+		if err := s.saveDuplicates(d); err != nil {
 			d.remember, d.unread = old, unread
+			if errors.Is(err, errNoStore) {
+				s.saveDuplicates(d) // without the choice that could not be carried out
+				fail(w, 500, noStoreText())
+				return
+			}
 			fail(w, 500, "Nie udało się zmienić zapisanych kluczy. Szczegóły są w log.txt.")
 			return
 		}

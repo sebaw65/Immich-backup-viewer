@@ -72,7 +72,7 @@
       <label for="key">Klucz API konta</label>
       <input id="key" type="password" spellcheck="false" autocomplete="off" required />
       <div class="row"><button id="add">Dodaj konto</button></div>
-      <label class="check" id="rememberRow"><input id="remember" type="checkbox" /> Zapamiętaj klucze na tym komputerze</label>
+      <label class="check"><input id="remember" type="checkbox" /> Zapamiętaj klucze na tym komputerze</label>
       <p class="note" id="rememberHint"></p>
     </form>
     <p class="error" id="formError" role="alert" hidden></p>
@@ -201,9 +201,8 @@
       return el("div", { className: "account" }, el("span", {}, a.name, el("small", { textContent: a.email })), remove);
     }));
     $("remember").checked = s.remember;
-    $("rememberRow").hidden = !s.canRemember;
-    $("rememberHint").textContent = (s.remember ? "Klucze są zapisane w zaszyfrowanej postaci. Odczyta je tylko Twoje konto Windows na tym komputerze. Odznaczenie usuwa je z dysku." : "Program pamięta klucze tylko do zamknięcia i nie zapisuje ich na dysku.")
-      + (s.unread ? " Części zapisanych kluczy nie da się tu odczytać, bo zapisało je inne konto Windows albo inny komputer. Dodaj te konta jeszcze raz." : "");
+    $("rememberHint").textContent = (s.remember ? "Klucze są zapisane w zaszyfrowanej postaci. Można je odczytać tylko na Twoim koncie " + ({ windows: "Windows", darwin: "na tym Macu (hasło do nich jest w Pęku kluczy)" }[s.system] || "w tym systemie (hasło do nich jest w portfelu haseł)") + ". Odznaczenie usuwa je z dysku." : "Program pamięta klucze tylko do zamknięcia i nie zapisuje ich na dysku.")
+      + (s.unread ? " Części zapisanych kluczy nie da się tu odczytać, bo zapisało je inne konto albo inny komputer" + (s.system === "windows" ? "" : ", albo portfel haseł jest zablokowany") + ". Dodaj te konta jeszcze raz." : "");
     keysLink();
     $("server").disabled = s.running || s.accounts.length < 2;
     $("searchHint").textContent = s.accounts.length < 2 ? "„Szukaj na serwerze” jest wygaszone, bo " + (s.accounts.length ? "dodane jest tylko jedno konto. Duplikatów szuka się między kontami, więc dodaj klucz API drugiego." : "nie ma jeszcze żadnego konta. Dodaj klucze API co najmniej dwóch.") + " Podgląd backupu działa bez kluczy, ale nie pozwala niczego połączyć." : "";

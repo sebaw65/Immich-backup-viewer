@@ -9,8 +9,6 @@ import (
 // Windows encrypts with a key that belongs to the signed-in Windows user (DPAPI), so a copied file
 // is useless on another computer or under another user name.
 
-const canSeal = true
-
 var (
 	crypt32       = syscall.NewLazyDLL("crypt32.dll")
 	procProtect   = crypt32.NewProc("CryptProtectData")

@@ -1,3 +1,6 @@
+# github.com/danieljoos/wincred v1.2.3
+## explicit; go 1.18
+github.com/danieljoos/wincred
 # github.com/ebitengine/purego v0.10.1
 ## explicit; go 1.18
 github.com/ebitengine/purego
@@ -8,6 +11,9 @@ github.com/ebitengine/purego/internal/xreflect
 # github.com/gen2brain/heic v0.7.2
 ## explicit; go 1.25.0
 github.com/gen2brain/heic
+# github.com/godbus/dbus/v5 v5.2.2
+## explicit; go 1.20
+github.com/godbus/dbus/v5
 # github.com/tetratelabs/wazero v1.12.0
 ## explicit; go 1.25.0
 github.com/tetratelabs/wazero
@@ -42,6 +48,11 @@ github.com/tetratelabs/wazero/internal/wasm/binary
 github.com/tetratelabs/wazero/internal/wasmdebug
 github.com/tetratelabs/wazero/internal/wasmruntime
 github.com/tetratelabs/wazero/sys
+# github.com/zalando/go-keyring v0.2.9
+## explicit; go 1.18
+github.com/zalando/go-keyring
+github.com/zalando/go-keyring/internal/shellescape
+github.com/zalando/go-keyring/secret_service
 # golang.org/x/crypto v0.62.0
 ## explicit; go 1.26.0
 golang.org/x/crypto/bcrypt

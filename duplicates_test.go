@@ -278,8 +278,8 @@ func TestLinkScript(t *testing.T) {
 }
 
 func TestRememberKeys(t *testing.T) {
-	realSeal, realUnseal, realSealing := seal, unseal, sealing
-	defer func() { seal, unseal, sealing = realSeal, realUnseal, realSealing }()
+	realSeal, realUnseal := seal, unseal
+	defer func() { seal, unseal = realSeal, realUnseal }()
 	flip := func(b []byte) ([]byte, error) {
 		out := []byte{}
 		for _, c := range b {
@@ -287,7 +287,7 @@ func TestRememberKeys(t *testing.T) {
 		}
 		return out, nil
 	}
-	seal, unseal, sealing = flip, flip, true
+	seal, unseal = flip, flip
 	srv, dir := fakeImmich(t), t.TempDir()
 	s := &Server{dataDir: dir}
 	add := func(key string) {
@@ -324,5 +324,16 @@ func TestRememberKeys(t *testing.T) {
 	callViewer(s, "POST", "duplicates/remember", `{"remember":false}`)
 	if strings.Contains(saved(), "encryptedKey") {
 		t.Error("keys left after the user turned it off:", saved())
+	}
+
+	s.dup.accounts[0].sealed = nil
+	// without a password store the choice is refused, and nothing else gets lost
+	seal = func([]byte) ([]byte, error) { return nil, errNoStore }
+	if w := callViewer(s, "POST", "duplicates/remember", `{"remember":true}`); w.Code != 500 || s.dup.remember {
+		t.Error(w.Code, w.Body)
+	}
+	s.dup.remember, s.dup.decisions["x"] = true, "skip"
+	if s.saveDuplicates(&s.dup) == nil || !strings.Contains(saved(), `"skip"`) || strings.Contains(saved(), `"ka"`) {
+		t.Error(saved())
 	}
 }

@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"runtime"
 	"testing"
 )
 
 func TestSeal(t *testing.T) {
-	if !canSeal {
-		t.Skip("only on Windows")
+	if runtime.GOOS != "windows" && os.Getenv("TEST_KEYRING") == "" {
+		t.Skip("set TEST_KEYRING=1 to use the password store of this computer")
 	}
 	secret := []byte("klucz API ż")
 	a, err := sealBytes(secret)
