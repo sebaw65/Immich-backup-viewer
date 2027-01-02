@@ -17,6 +17,8 @@ Shows an [Immich](https://immich.app) backup (photo folders + database dump) in 
 
 The program's own texts are in Polish for now.
 
+The [changelog](CHANGELOG.md) lists what is new in each release.
+
 Windows may warn about an unknown publisher, because the file is not signed: “More info” → “Run anyway”.
 
 On macOS and Linux, unpack the archive first: `BackupViewer-macos.tar.gz` (Intel and Apple processors, macOS 12 or newer), `BackupViewer-linux-x64.tar.gz` or `BackupViewer-linux-arm64.tar.gz`. macOS blocks the first start, because the file is not signed by Apple: open System Settings → Privacy & Security and click “Open Anyway”. On a Mac the program runs in a Terminal window, which has to stay open.
